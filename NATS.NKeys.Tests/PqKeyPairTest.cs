@@ -1,0 +1,298 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace NATS.NKeys.Tests;
+
+// Post-quantum key pairs against testvectors/nkeys_pq_vectors.json from Go nkeys v0.5.1,
+// once per ML-DSA provider: the platform, BouncyCastle and the managed code under Managed/.
+// The platform provider is left out where the platform has no ML-DSA.
+public class PqKeyPairTest
+{
+    private static readonly JsonElement Root = Load();
+
+    public static IEnumerable<object[]> SigningVectors => ByProvider(Names("vectors", v => Str(v, "alg").StartsWith("ml-dsa", StringComparison.Ordinal)));
+
+    public static IEnumerable<object[]> ContextVectors => ByProvider(Names("context_vectors", _ => true));
+
+    public static IEnumerable<object[]> ClassicalVectors => Names("vectors", v => Str(v, "alg") is "ed25519" or "x25519").Select(n => new object[] { n });
+
+    public static IEnumerable<object[]> Providers => ProviderNames.Select(n => new object[] { n });
+
+    private static IEnumerable<string> ProviderNames
+    {
+        get
+        {
+            if (PlatformMLDsa.Instance.IsSupported)
+                yield return "platform";
+            yield return "bouncycastle";
+            yield return "managed";
+        }
+    }
+
+    [Fact]
+    public void Hash_id_is_not_a_valid_public_key()
+    {
+        var publicKey = Str(Find("vectors", "ml-dsa-44-user"), "public_key");
+        Assert.True(KeyPair.TryGetId(publicKey.AsSpan(), out var id));
+        Assert.True(KeyPair.IsValidPublicKey(PrefixByte.User, publicKey.AsSpan()));
+        Assert.True(KeyPair.IsValidId(PrefixByte.User, id.AsSpan()));
+        Assert.False(KeyPair.IsValidPublicKey(PrefixByte.User, id.AsSpan()));
+    }
+
+    [Fact]
+    public void Outer_whitespace_is_ignored()
+    {
+        using var ed = KeyPair.CreatePair(PrefixByte.User);
+        using var fromSeed = KeyPair.FromSeed((" " + ed.GetSeed() + "\r\n").AsSpan());
+        using var fromPublicKey = KeyPair.FromPublicKey((ed.GetPublicKey() + "\n").AsSpan());
+        Assert.Equal(ed.GetPublicKey(), fromSeed.GetPublicKey());
+        Assert.Equal(ed.GetPublicKey(), fromPublicKey.GetPublicKey());
+
+        var v = Find("vectors", "ml-dsa-44-user");
+        using var pq = KeyPair.FromSeed(("\t" + Str(v, "seed") + "\n").AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged });
+        using var pqPublic = KeyPair.FromPublicKey((Str(v, "public_key") + "\n").AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged });
+        Assert.Equal(Str(v, "public_key"), pq.GetPublicKey());
+        Assert.Equal(pq.GetId(), pqPublic.GetId());
+    }
+
+    [Fact]
+    public void Unknown_algorithm_is_refused()
+    {
+        Assert.Equal(NKeysAlgorithm.Unknown, default(NKeysAlgorithm));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Unknown));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.Unknown));
+    }
+
+    [Theory]
+    [MemberData(nameof(SigningVectors))]
+    public void Key_pair_from_seed_matches_go(string providerName, string name)
+    {
+        var provider = Provider(providerName);
+        var v = Find("vectors", name);
+        var seed = Str(v, "seed");
+        var publicKey = Str(v, "public_key");
+        var message = FromHex(Str(v, "message_hex"));
+        var goSignature = FromHex(Str(v, "signature_hex"));
+
+        using var kp = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = provider });
+        Assert.Equal(v.GetProperty("prefix_byte").GetInt32(), (int)kp.Prefix);
+        Assert.Equal(GoAlg.FromCode(v.GetProperty("alg_code").GetInt32()), kp.Algorithm);
+        Assert.Equal(seed, kp.GetSeed());
+        Assert.Equal(publicKey, kp.GetPublicKey());
+        Assert.Equal(Str(v, "id"), kp.GetId());
+        Assert.Equal(goSignature.Length, kp.SignatureSize);
+        Assert.True(KeyPair.IsValidPublicKey(kp.Prefix, publicKey.AsSpan()));
+
+        // The known answer, byte for byte. Only a provider that can fix rnd can reproduce it.
+        using (var fixedRnd = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Deterministic }))
+        {
+            var known = new byte[fixedRnd.SignatureSize];
+            fixedRnd.Sign(message, known);
+            Assert.Equal(goSignature, known);
+        }
+
+        using (var fixedRnd = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = ManagedMLDsa.Deterministic }))
+        {
+            var known = new byte[fixedRnd.SignatureSize];
+            fixedRnd.Sign(message, known);
+            Assert.Equal(goSignature, known);
+        }
+
+        // Go's signature verifies from the public key alone, and only as issued.
+        using var pub = KeyPair.FromPublicKey(publicKey.AsSpan(), new NKeysOptions { MLDsaProvider = provider });
+        Assert.Equal(kp.Algorithm, pub.Algorithm);
+        Assert.Equal(publicKey, pub.GetPublicKey());
+        Assert.Equal(kp.GetId(), pub.GetId());
+        Assert.True(pub.Verify(message, goSignature));
+        Assert.True(pub.Verify(message, goSignature, string.Empty));
+        Assert.False(pub.Verify(message, goSignature, NKeysContexts.ClientAuthNonceV1));
+        Assert.False(pub.Verify(message, goSignature.AsMemory(0, goSignature.Length - 1)));
+        goSignature[10] ^= 1;
+        Assert.False(pub.Verify(message, goSignature));
+
+        // Hedged signing differs each time and verifies under every provider.
+        var hedged = new byte[kp.SignatureSize];
+        kp.Sign(message, hedged);
+        Assert.NotEqual(Str(v, "signature_hex"), ToHex(hedged));
+        AssertEveryProviderAccepts(publicKey, message, hedged, string.Empty);
+
+        // A public key cannot sign or give a seed, and the buffer must be the signature size.
+        Assert.Throws<NKeysException>(() => pub.Sign(message, hedged));
+        Assert.Throws<NKeysException>(() => pub.GetSeed());
+        Assert.Throws<NKeysException>(() => kp.Sign(message, new byte[64]));
+    }
+
+    [Theory]
+    [MemberData(nameof(ContextVectors))]
+    public void Context_signatures_match_go(string providerName, string name)
+    {
+        var provider = Provider(providerName);
+        var v = Find("context_vectors", name);
+        var publicKey = Str(v, "public_key");
+        var context = Str(v, "context");
+        var message = FromHex(Str(v, "message_hex"));
+        var goSignature = FromHex(Str(v, "signature_hex"));
+
+        using var pub = KeyPair.FromPublicKey(publicKey.AsSpan(), new NKeysOptions { MLDsaProvider = provider });
+        Assert.True(pub.Verify(message, goSignature, context));
+        Assert.False(pub.Verify(message, goSignature));
+        Assert.False(pub.Verify(message, goSignature, context + "x"));
+
+        var seed = FromHex(Str(v, "raw_seed_hex"));
+        var encodedSeed = Internal.PqStrKey.EncodeSeed(pub.Prefix, pub.Algorithm, seed);
+        using (var fixedRnd = KeyPair.FromSeed(encodedSeed.AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Deterministic }))
+        {
+            var known = new byte[fixedRnd.SignatureSize];
+            fixedRnd.Sign(message, known, context);
+            Assert.Equal(goSignature, known);
+        }
+
+        using var kp = KeyPair.FromSeed(encodedSeed.AsSpan(), new NKeysOptions { MLDsaProvider = provider });
+        Assert.Equal(publicKey, kp.GetPublicKey());
+        var signature = new byte[kp.SignatureSize];
+        kp.Sign(message, signature, context);
+        AssertEveryProviderAccepts(publicKey, message, signature, context);
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Create_pair_round_trips(string providerName)
+    {
+        var provider = Provider(providerName);
+        var nonce = Encoding.ASCII.GetBytes("nonce");
+        foreach (var algorithm in new[] { NKeysAlgorithm.MLDsa44, NKeysAlgorithm.MLDsa65, NKeysAlgorithm.MLDsa87 })
+        {
+            using var kp = KeyPair.CreatePair(PrefixByte.User, algorithm, new NKeysOptions { MLDsaProvider = provider });
+            Assert.Equal(algorithm, kp.Algorithm);
+            Assert.Equal(PrefixByte.User, kp.Prefix);
+
+            using var again = KeyPair.FromSeed(kp.GetSeed().AsSpan(), new NKeysOptions { MLDsaProvider = provider });
+            Assert.Equal(kp.GetPublicKey(), again.GetPublicKey());
+            Assert.NotEqual(kp.GetPublicKey(), kp.GetId());
+
+            var signature = new byte[kp.SignatureSize];
+            kp.Sign(nonce, signature, NKeysContexts.ClientAuthNonceV1);
+            using var pub = KeyPair.FromPublicKey(kp.GetPublicKey().AsSpan(), new NKeysOptions { MLDsaProvider = provider });
+            Assert.True(pub.Verify(nonce, signature, NKeysContexts.ClientAuthNonceV1));
+            Assert.False(pub.Verify(nonce, signature, NKeysContexts.LeafAuthNonceV1));
+
+            // An ID is not a public key.
+            Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(kp.GetId().AsSpan(), new NKeysOptions { MLDsaProvider = provider }));
+            Assert.Throws<NKeysException>(() => kp.Sign(nonce, signature, new string('c', NKeysContexts.MaxLength + 1)));
+            Assert.Throws<NKeysException>(() => pub.Verify(nonce, signature, new string('c', NKeysContexts.MaxLength + 1)));
+        }
+
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.MLDsa44, new NKeysOptions { MLDsaProvider = provider }));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = provider }));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.X25519, new NKeysOptions { MLDsaProvider = provider }));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.Ed25519, new NKeysOptions { MLDsaProvider = provider }));
+    }
+
+    [Fact]
+    public void Platform_without_ml_dsa_says_so()
+    {
+        var seed = Str(Find("vectors", "ml-dsa-44-user"), "seed");
+        if (PlatformMLDsa.Instance.IsSupported)
+        {
+            using var kp = KeyPair.FromSeed(seed.AsSpan());
+            Assert.Equal(NKeysAlgorithm.MLDsa44, kp.Algorithm);
+        }
+        else
+        {
+            Assert.Throws<PlatformNotSupportedException>(() => KeyPair.FromSeed(seed.AsSpan()));
+            Assert.Throws<PlatformNotSupportedException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ClassicalVectors))]
+    public void Classical_keys_are_unchanged(string name)
+    {
+        var v = Find("vectors", name);
+        using var kp = KeyPair.FromSeed(Str(v, "seed").AsSpan());
+        Assert.Equal(GoAlg.FromCode(v.GetProperty("alg_code").GetInt32()), kp.Algorithm);
+        Assert.Equal(Str(v, "seed"), kp.GetSeed());
+        Assert.Equal(Str(v, "public_key"), kp.GetPublicKey());
+        Assert.Equal(Str(v, "id"), kp.GetId());
+
+        if (kp.Algorithm == NKeysAlgorithm.X25519)
+        {
+            Assert.Throws<NKeysException>(() => kp.SignatureSize);
+            return;
+        }
+
+        var message = FromHex(Str(v, "message_hex"));
+        var signature = new byte[kp.SignatureSize];
+        Assert.Equal(64, signature.Length);
+        kp.Sign(message, signature, string.Empty);
+        Assert.Equal(Str(v, "signature_hex"), ToHex(signature));
+        Assert.True(kp.Verify(message, signature, string.Empty));
+
+        // Ed25519 has no contexts.
+        Assert.Throws<NKeysException>(() => kp.Sign(message, signature, NKeysContexts.ClientAuthNonceV1));
+        Assert.Throws<NKeysException>(() => kp.Verify(message, signature, NKeysContexts.ClientAuthNonceV1));
+    }
+
+    [Fact]
+    public void Create_pair_with_classical_algorithm()
+    {
+        using var user = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        Assert.Equal(NKeysAlgorithm.Ed25519, user.Algorithm);
+        Assert.StartsWith("U", user.GetPublicKey());
+
+        using var curve = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        Assert.Equal(NKeysAlgorithm.X25519, curve.Algorithm);
+        Assert.StartsWith("X", curve.GetPublicKey());
+    }
+
+    // A signature from one provider must verify under every provider, and only as issued.
+    private static void AssertEveryProviderAccepts(string publicKey, byte[] message, byte[] signature, string context)
+    {
+        foreach (var name in ProviderNames)
+        {
+            using var pub = KeyPair.FromPublicKey(publicKey.AsSpan(), new NKeysOptions { MLDsaProvider = Provider(name) });
+            Assert.True(pub.Verify(message, signature, context), name);
+            Assert.False(pub.Verify(message, signature, context + "x"), name);
+        }
+    }
+
+    private static IMLDsaProvider Provider(string name) => name switch
+    {
+        "platform" => PlatformMLDsa.Instance,
+        "bouncycastle" => BouncyCastleMLDsa.Hedged,
+        "managed" => ManagedMLDsa.Hedged,
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    private static IEnumerable<object[]> ByProvider(IEnumerable<string> names) =>
+        ProviderNames.SelectMany(p => names.Select(n => new object[] { p, n })).ToList();
+
+    private static string Str(JsonElement v, string property) => v.GetProperty(property).GetString()!;
+
+    private static JsonElement Find(string array, string name) =>
+        Root.GetProperty(array).EnumerateArray().Single(v => Str(v, "name") == name);
+
+    private static List<string> Names(string array, Func<JsonElement, bool> filter) =>
+        Root.GetProperty(array).EnumerateArray().Where(filter).Select(v => Str(v, "name")).ToList();
+
+    private static byte[] FromHex(string hex)
+    {
+        var bytes = new byte[hex.Length / 2];
+        for (var i = 0; i < bytes.Length; i++)
+            bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        return bytes;
+    }
+
+    private static string ToHex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
+
+    private static JsonElement Load()
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText("nkeys_pq_vectors.json"));
+        return document.RootElement.Clone();
+    }
+}

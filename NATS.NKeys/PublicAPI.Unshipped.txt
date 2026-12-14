@@ -27,3 +27,84 @@ static NATS.NKeys.KeyPair.CreatePair(NATS.NKeys.PrefixByte prefix, System.Securi
 static NATS.NKeys.KeyPair.FromPublicKey(System.ReadOnlySpan<char> publicKey) -> NATS.NKeys.KeyPair!
 static NATS.NKeys.KeyPair.FromSeed(System.ReadOnlySpan<char> encodedSeed) -> NATS.NKeys.KeyPair!
 static NATS.NKeys.KeyPair.IsValidPublicKey(NATS.NKeys.PrefixByte prefix, System.ReadOnlySpan<char> publicKey) -> bool
+NATS.NKeys.IMLDsaKey
+NATS.NKeys.IMLDsaKey.ExportPublicKey() -> byte[]!
+NATS.NKeys.IMLDsaKey.Sign(System.ReadOnlySpan<byte> message, System.ReadOnlySpan<byte> context, System.Span<byte> signature) -> void
+NATS.NKeys.IMLDsaKey.Verify(System.ReadOnlySpan<byte> message, System.ReadOnlySpan<byte> context, System.ReadOnlySpan<byte> signature) -> bool
+NATS.NKeys.IMLDsaProvider
+NATS.NKeys.IMLDsaProvider.ImportPublicKey(NATS.NKeys.NKeysAlgorithm algorithm, System.ReadOnlySpan<byte> publicKey) -> NATS.NKeys.IMLDsaKey!
+NATS.NKeys.IMLDsaProvider.ImportSeed(NATS.NKeys.NKeysAlgorithm algorithm, System.ReadOnlySpan<byte> seed) -> NATS.NKeys.IMLDsaKey!
+NATS.NKeys.IMLDsaProvider.IsSupported.get -> bool
+NATS.NKeys.KeyPair.Algorithm.get -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.KeyPair.GetId() -> string!
+NATS.NKeys.KeyPair.Sign(System.ReadOnlyMemory<byte> message, System.Memory<byte> signature, string! context) -> void
+NATS.NKeys.KeyPair.SignatureSize.get -> int
+NATS.NKeys.KeyPair.Verify(System.ReadOnlyMemory<byte> message, System.ReadOnlyMemory<byte> signature, string! context) -> bool
+NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysAlgorithm.Unknown = 0 -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysAlgorithm.Ed25519 = 1 -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysAlgorithm.MLDsa44 = 2 -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysAlgorithm.MLDsa65 = 3 -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysAlgorithm.MLDsa87 = 4 -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysAlgorithm.X25519 = 5 -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysAlgorithm.XWingMLDsa44 = 6 -> NATS.NKeys.NKeysAlgorithm
+NATS.NKeys.NKeysContexts
+NATS.NKeys.PlatformMLDsa
+NATS.NKeys.PlatformMLDsa.ImportPublicKey(NATS.NKeys.NKeysAlgorithm algorithm, System.ReadOnlySpan<byte> publicKey) -> NATS.NKeys.IMLDsaKey!
+NATS.NKeys.PlatformMLDsa.ImportSeed(NATS.NKeys.NKeysAlgorithm algorithm, System.ReadOnlySpan<byte> seed) -> NATS.NKeys.IMLDsaKey!
+NATS.NKeys.PlatformMLDsa.IsSupported.get -> bool
+const NATS.NKeys.NKeysContexts.ClientAuthNonceV1 = "NATS client auth nonce v1" -> string!
+const NATS.NKeys.NKeysContexts.LeafAuthNonceV1 = "NATS leaf auth nonce v1" -> string!
+const NATS.NKeys.NKeysContexts.MaxLength = 255 -> int
+const NATS.NKeys.NKeysContexts.ProxyAuthNonceV1 = "NATS proxy auth nonce v1" -> string!
+static NATS.NKeys.KeyPair.CreatePair(NATS.NKeys.PrefixByte prefix, NATS.NKeys.NKeysAlgorithm algorithm) -> NATS.NKeys.KeyPair!
+static readonly NATS.NKeys.PlatformMLDsa.Instance -> NATS.NKeys.PlatformMLDsa!
+NATS.NKeys.IMLKemKey
+NATS.NKeys.IMLKemKey.Decapsulate(System.ReadOnlySpan<byte> ciphertext, System.Span<byte> sharedSecret) -> void
+NATS.NKeys.IMLKemKey.Encapsulate(System.Span<byte> ciphertext, System.Span<byte> sharedSecret) -> void
+NATS.NKeys.IMLKemKey.ExportEncapsulationKey() -> byte[]!
+NATS.NKeys.IMLKemProvider
+NATS.NKeys.IMLKemProvider.ImportEncapsulationKey(System.ReadOnlySpan<byte> encapsulationKey) -> NATS.NKeys.IMLKemKey!
+NATS.NKeys.IMLKemProvider.ImportSeed(System.ReadOnlySpan<byte> seed) -> NATS.NKeys.IMLKemKey!
+NATS.NKeys.IMLKemProvider.IsSupported.get -> bool
+NATS.NKeys.PlatformMLKem
+NATS.NKeys.PlatformMLKem.ImportEncapsulationKey(System.ReadOnlySpan<byte> encapsulationKey) -> NATS.NKeys.IMLKemKey!
+NATS.NKeys.PlatformMLKem.ImportSeed(System.ReadOnlySpan<byte> seed) -> NATS.NKeys.IMLKemKey!
+NATS.NKeys.PlatformMLKem.IsSupported.get -> bool
+static readonly NATS.NKeys.PlatformMLKem.Instance -> NATS.NKeys.PlatformMLKem!
+NATS.NKeys.IAesGcmProvider
+NATS.NKeys.IAesGcmProvider.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> ciphertext, System.ReadOnlySpan<byte> tag, System.Span<byte> plaintext, System.ReadOnlySpan<byte> associatedData) -> bool
+NATS.NKeys.IAesGcmProvider.Encrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> plaintext, System.Span<byte> ciphertext, System.Span<byte> tag, System.ReadOnlySpan<byte> associatedData) -> void
+NATS.NKeys.IAesGcmProvider.IsSupported.get -> bool
+NATS.NKeys.PlatformAesGcm
+NATS.NKeys.PlatformAesGcm.Decrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> ciphertext, System.ReadOnlySpan<byte> tag, System.Span<byte> plaintext, System.ReadOnlySpan<byte> associatedData) -> bool
+NATS.NKeys.PlatformAesGcm.Encrypt(System.ReadOnlySpan<byte> key, System.ReadOnlySpan<byte> nonce, System.ReadOnlySpan<byte> plaintext, System.Span<byte> ciphertext, System.Span<byte> tag, System.ReadOnlySpan<byte> associatedData) -> void
+NATS.NKeys.PlatformAesGcm.IsSupported.get -> bool
+static readonly NATS.NKeys.PlatformAesGcm.Instance -> NATS.NKeys.PlatformAesGcm!
+static NATS.NKeys.KeyPair.IsValidId(NATS.NKeys.PrefixByte prefix, System.ReadOnlySpan<char> id) -> bool
+static NATS.NKeys.KeyPair.TryGetId(System.ReadOnlySpan<char> publicKey, out string! id) -> bool
+static NATS.NKeys.KeyPair.TryGetKeyInfo(System.ReadOnlySpan<char> key, out NATS.NKeys.PrefixByte prefix, out NATS.NKeys.NKeysAlgorithm algorithm) -> bool
+static NATS.NKeys.KeyPair.TryGetSeedInfo(System.ReadOnlySpan<char> encodedSeed, out NATS.NKeys.PrefixByte prefix, out NATS.NKeys.NKeysAlgorithm algorithm) -> bool
+NATS.NKeys.DefaultSha3
+NATS.NKeys.DefaultSha3.IsSupported.get -> bool
+NATS.NKeys.DefaultSha3.Sha3256(System.ReadOnlySpan<byte> input, System.Span<byte> digest) -> void
+NATS.NKeys.DefaultSha3.Shake256(System.ReadOnlySpan<byte> input, System.Span<byte> output) -> void
+NATS.NKeys.ISha3Provider
+NATS.NKeys.ISha3Provider.IsSupported.get -> bool
+NATS.NKeys.ISha3Provider.Sha3256(System.ReadOnlySpan<byte> input, System.Span<byte> digest) -> void
+NATS.NKeys.ISha3Provider.Shake256(System.ReadOnlySpan<byte> input, System.Span<byte> output) -> void
+NATS.NKeys.NKeysOptions
+NATS.NKeys.NKeysOptions.AesGcmProvider.get -> NATS.NKeys.IAesGcmProvider!
+NATS.NKeys.NKeysOptions.AesGcmProvider.init -> void
+NATS.NKeys.NKeysOptions.MLDsaProvider.get -> NATS.NKeys.IMLDsaProvider!
+NATS.NKeys.NKeysOptions.MLDsaProvider.init -> void
+NATS.NKeys.NKeysOptions.MLKemProvider.get -> NATS.NKeys.IMLKemProvider!
+NATS.NKeys.NKeysOptions.MLKemProvider.init -> void
+NATS.NKeys.NKeysOptions.NKeysOptions() -> void
+NATS.NKeys.NKeysOptions.Sha3Provider.get -> NATS.NKeys.ISha3Provider!
+NATS.NKeys.NKeysOptions.Sha3Provider.init -> void
+static NATS.NKeys.KeyPair.CreatePair(NATS.NKeys.PrefixByte prefix, NATS.NKeys.NKeysAlgorithm algorithm, NATS.NKeys.NKeysOptions! options) -> NATS.NKeys.KeyPair!
+static NATS.NKeys.KeyPair.FromPublicKey(System.ReadOnlySpan<char> publicKey, NATS.NKeys.NKeysOptions! options) -> NATS.NKeys.KeyPair!
+static NATS.NKeys.KeyPair.FromSeed(System.ReadOnlySpan<char> encodedSeed, NATS.NKeys.NKeysOptions! options) -> NATS.NKeys.KeyPair!
+static NATS.NKeys.NKeysOptions.Default.get -> NATS.NKeys.NKeysOptions!
+static readonly NATS.NKeys.DefaultSha3.Instance -> NATS.NKeys.DefaultSha3!
