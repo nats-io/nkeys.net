@@ -27,6 +27,9 @@ public sealed class KeyPair : IDisposable
     private readonly byte[] _seed;
     private readonly byte[] _sk;
     private readonly byte[] _pk;
+    private readonly NKeysAlgorithm _algorithm;
+    private readonly IMLDsaKey? _mldsa;
+    private readonly XWingKey? _xwing;
 
     private KeyPair(PrefixByte type, byte[] seed, byte[] sk, byte[] pk)
     {
@@ -34,6 +37,27 @@ public sealed class KeyPair : IDisposable
         _seed = seed;
         _sk = sk;
         _pk = pk;
+        _algorithm = type == PrefixByte.Curve ? NKeysAlgorithm.X25519 : NKeysAlgorithm.Ed25519;
+    }
+
+    private KeyPair(PrefixByte type, NKeysAlgorithm algorithm, byte[] seed, byte[] pk, IMLDsaKey mldsa)
+    {
+        _type = type;
+        _seed = seed;
+        _sk = Array.Empty<byte>();
+        _pk = pk;
+        _algorithm = algorithm;
+        _mldsa = mldsa;
+    }
+
+    private KeyPair(byte[] seed, XWingKey xwing)
+    {
+        _type = PrefixByte.Curve;
+        _seed = seed;
+        _sk = Array.Empty<byte>();
+        _pk = xwing.PublicKey;
+        _algorithm = NKeysAlgorithm.XWingMLDsa44;
+        _xwing = xwing;
     }
 
     /// <summary>
@@ -45,6 +69,29 @@ public sealed class KeyPair : IDisposable
     public PrefixByte Prefix => _type;
 
     /// <summary>
+    /// Gets the cryptographic algorithm of the key.
+    /// </summary>
+    public NKeysAlgorithm Algorithm => _algorithm;
+
+    /// <summary>
+    /// Gets the length in bytes of the signatures this key makes and verifies:
+    /// 64 for Ed25519, and 2420, 3309 or 4627 for ML-DSA-44, ML-DSA-65 or ML-DSA-87.
+    /// </summary>
+    /// <exception cref="NKeysException">Thrown for a curve key.</exception>
+    public int SignatureSize
+    {
+        get
+        {
+            if (_type == PrefixByte.Curve)
+                ThrowInvalidCurveKeyOperationException();
+
+            return _mldsa == null ? 64 : PqStrKey.SignatureSize(_algorithm);
+        }
+    }
+
+    private bool IsPostQuantum => _mldsa != null || _xwing != null;
+
+    /// <summary>
     /// Validates if a given public key matches the provided prefix type.
     /// </summary>
     /// <param name="prefix">The expected prefix type to validate against.</param>
@@ -53,6 +100,16 @@ public sealed class KeyPair : IDisposable
     /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey or cannot be decoded.</exception>
     public static bool IsValidPublicKey(PrefixByte prefix, ReadOnlySpan<char> publicKey)
     {
+        if (PqStrKey.IsPostQuantum(publicKey))
+        {
+            // A hash ID is well formed but is not a public key.
+            if (PqStrKey.TryClassify(publicKey, out _, out _, out var isId, out _) && isId)
+                return false;
+
+            PqStrKey.DecodePublicKey(publicKey, out var role, out _);
+            return role == prefix;
+        }
+
         Span<byte> buffer = stackalloc byte[64];
         Decode(publicKey, buffer);
         var prefixByte = TypeFromPrefix(buffer[0]);
@@ -65,13 +122,77 @@ public sealed class KeyPair : IDisposable
     }
 
     /// <summary>
+    /// Reads the role and algorithm of an encoded public key or key ID from its header.
+    /// </summary>
+    /// <param name="key">An encoded public key or key ID.</param>
+    /// <param name="prefix">The role of the key.</param>
+    /// <param name="algorithm">The algorithm of the key.</param>
+    /// <returns><c>true</c> if the text has a valid encoding and a public key header; otherwise, <c>false</c>.</returns>
+    /// <remarks>The payload length is not checked. Use <see cref="IsValidId"/> or <see cref="TryGetId"/> to validate.</remarks>
+    public static bool TryGetKeyInfo(ReadOnlySpan<char> key, out PrefixByte prefix, out NKeysAlgorithm algorithm) =>
+        KeyStrings.TryClassify(key, out prefix, out algorithm);
+
+    /// <summary>
+    /// Checks that the text is a valid key ID for the given role: an Ed25519 or X25519 public key,
+    /// or the hash ID of a post-quantum public key.
+    /// </summary>
+    /// <param name="prefix">The expected role.</param>
+    /// <param name="id">The key ID to check.</param>
+    /// <returns><c>true</c> if the text is a valid ID with the given role; otherwise, <c>false</c>.</returns>
+    public static bool IsValidId(PrefixByte prefix, ReadOnlySpan<char> id) =>
+        KeyStrings.IsValidId(id, out var role) && role == prefix;
+
+    /// <summary>
+    /// Gets the ID of an encoded public key: the key itself for Ed25519 and X25519 keys, and
+    /// the hash ID for post-quantum keys.
+    /// </summary>
+    /// <param name="publicKey">The full encoded public key.</param>
+    /// <param name="id">The ID of the key.</param>
+    /// <returns><c>true</c> if the text is a full public key; <c>false</c> for a post-quantum hash ID or any other text.</returns>
+    /// <remarks>The key bytes of a post-quantum key are not checked beyond their length.</remarks>
+    public static bool TryGetId(ReadOnlySpan<char> publicKey, out string id) =>
+        KeyStrings.TryGetId(publicKey, out _, out id);
+
+    /// <summary>
+    /// Reads the role and algorithm of the key an encoded seed holds, without creating the key.
+    /// </summary>
+    /// <param name="encodedSeed">The encoded seed. Leading and trailing whitespace is ignored.</param>
+    /// <param name="prefix">The role of the key.</param>
+    /// <param name="algorithm">The algorithm of the key.</param>
+    /// <returns><c>true</c> if the text is a valid seed; otherwise, <c>false</c>.</returns>
+    public static bool TryGetSeedInfo(ReadOnlySpan<char> encodedSeed, out PrefixByte prefix, out NKeysAlgorithm algorithm) =>
+        KeyStrings.TryClassifySeed(encodedSeed, out prefix, out algorithm);
+
+    /// <summary>
     /// Creates a <see cref="KeyPair"/> object from a public key.
     /// </summary>
     /// <param name="publicKey">The public key to create the <see cref="KeyPair"/> object from.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
     /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey.</exception>
-    public static KeyPair FromPublicKey(ReadOnlySpan<char> publicKey)
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the platform has no ML-DSA.</exception>
+    public static KeyPair FromPublicKey(ReadOnlySpan<char> publicKey) => FromPublicKey(publicKey, NKeysOptions.Default);
+
+    /// <summary>
+    /// Creates a <see cref="KeyPair"/> object from a public key, using the given implementations for a post-quantum key.
+    /// </summary>
+    /// <param name="publicKey">The public key to create the <see cref="KeyPair"/> object from. A post-quantum key ID is refused.</param>
+    /// <param name="options">The implementations to use for a post-quantum key.</param>
+    /// <returns>A new <see cref="KeyPair"/> object.</returns>
+    /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey.</exception>
+    public static KeyPair FromPublicKey(ReadOnlySpan<char> publicKey, NKeysOptions options)
     {
+        CheckOptions(options);
+
+        publicKey = publicKey.Trim();
+        if (PqStrKey.IsPostQuantum(publicKey))
+        {
+            var raw = PqStrKey.DecodePublicKey(publicKey, out var role, out var algorithm);
+            if (algorithm == NKeysAlgorithm.XWingMLDsa44)
+                return new KeyPair(Array.Empty<byte>(), XWingKey.FromPublicKey(raw, options));
+
+            return new KeyPair(role, algorithm, Array.Empty<byte>(), raw, options.MLDsaProvider.ImportPublicKey(algorithm, raw));
+        }
+
         Span<byte> buffer = stackalloc byte[64];
         var len = Decode(publicKey, buffer);
         var prefix = buffer[0];
@@ -90,8 +211,35 @@ public sealed class KeyPair : IDisposable
     /// <param name="encodedSeed">The seed encoded as a ReadOnlySpan of characters.</param>
     /// <returns>A new <see cref="KeyPair"/> object representing the generated key pair.</returns>
     /// <exception cref="NKeysException">Thrown if the encoded seed is not valid or the key pair cannot be created.</exception>
-    public static KeyPair FromSeed(ReadOnlySpan<char> encodedSeed)
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum seed where the platform has no ML-DSA.</exception>
+    public static KeyPair FromSeed(ReadOnlySpan<char> encodedSeed) => FromSeed(encodedSeed, NKeysOptions.Default);
+
+    /// <summary>
+    /// Creates a <see cref="KeyPair"/> object from a seed, using the given implementations for a post-quantum seed.
+    /// </summary>
+    /// <param name="encodedSeed">The seed encoded as a ReadOnlySpan of characters.</param>
+    /// <param name="options">The implementations to use for a post-quantum seed.</param>
+    /// <returns>A new <see cref="KeyPair"/> object representing the generated key pair.</returns>
+    /// <exception cref="NKeysException">Thrown if the encoded seed is not valid or the key pair cannot be created.</exception>
+    public static KeyPair FromSeed(ReadOnlySpan<char> encodedSeed, NKeysOptions options)
     {
+        CheckOptions(options);
+
+        encodedSeed = encodedSeed.Trim();
+        if (PqStrKey.IsPostQuantum(encodedSeed))
+        {
+            var raw = PqStrKey.DecodeSeed(encodedSeed, out var role, out var algorithm);
+            try
+            {
+                return FromPostQuantumSeed(role, algorithm, raw, options);
+            }
+            catch
+            {
+                CryptoBytes.Wipe(raw);
+                throw;
+            }
+        }
+
         Span<byte> buffer = stackalloc byte[64];
         var len = Decode(encodedSeed, buffer);
         DecodeSeed(buffer.Slice(0, len), out var seedSpan, out var type);
@@ -155,6 +303,58 @@ public sealed class KeyPair : IDisposable
     }
 
     /// <summary>
+    /// Creates a new <see cref="KeyPair"/> object with the specified prefix and algorithm.
+    /// </summary>
+    /// <param name="prefix">The prefix byte to use for the key pair.</param>
+    /// <param name="algorithm">The algorithm: Ed25519 or ML-DSA for signing prefixes, X25519 or X-Wing for <see cref="PrefixByte.Curve"/>.</param>
+    /// <returns>A new <see cref="KeyPair"/> object.</returns>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for ML-DSA where the platform has none.</exception>
+    public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm) => CreatePair(prefix, algorithm, NKeysOptions.Default);
+
+    /// <summary>
+    /// Creates a new <see cref="KeyPair"/> object with the specified prefix and algorithm, using the given implementations for a post-quantum algorithm.
+    /// </summary>
+    /// <param name="prefix">The prefix byte to use for the key pair.</param>
+    /// <param name="algorithm">The algorithm: Ed25519 or ML-DSA for signing prefixes, X25519 or X-Wing for <see cref="PrefixByte.Curve"/>.</param>
+    /// <param name="options">The implementations to use for a post-quantum algorithm.</param>
+    /// <returns>A new <see cref="KeyPair"/> object.</returns>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
+    public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm, NKeysOptions options)
+    {
+        CheckOptions(options);
+
+        switch (algorithm)
+        {
+        case NKeysAlgorithm.Ed25519 when prefix != PrefixByte.Curve:
+        case NKeysAlgorithm.X25519 when prefix == PrefixByte.Curve:
+            return CreatePair(prefix);
+        case NKeysAlgorithm.MLDsa44:
+        case NKeysAlgorithm.MLDsa65:
+        case NKeysAlgorithm.MLDsa87:
+        case NKeysAlgorithm.XWingMLDsa44:
+            var seed = new byte[PqStrKey.SeedLength];
+            try
+            {
+                using (var rng = RandomNumberGenerator.Create())
+                {
+                    rng.GetBytes(seed);
+                }
+
+                return FromPostQuantumSeed(prefix, algorithm, seed, options);
+            }
+            catch
+            {
+                CryptoBytes.Wipe(seed);
+                throw;
+            }
+
+        default:
+            throw new NKeysException("Invalid prefix for the algorithm");
+        }
+    }
+
+    /// <summary>
     /// Retrieves the encoded seed used to generate the key pair.
     /// </summary>
     /// <returns>The encoded seed used to generate the key pair.</returns>
@@ -163,6 +363,9 @@ public sealed class KeyPair : IDisposable
         if (_seed.Length == 0)
             ThrowNoSeedException();
 
+        if (IsPostQuantum)
+            return PqStrKey.EncodeSeed(_type, _algorithm, _seed);
+
         return Encode((byte)_type, true, _seed);
     }
 
@@ -170,7 +373,17 @@ public sealed class KeyPair : IDisposable
     /// Returns the encoded public key of the <see cref="KeyPair"/> object.
     /// </summary>
     /// <returns>The encoded public key of the <see cref="KeyPair"/> object.</returns>
-    public string GetPublicKey() => Encode((byte)_type, false, _pk);
+    /// <remarks>
+    /// For a post-quantum key this is the full public key, which is several thousand characters long.
+    /// </remarks>
+    public string GetPublicKey() => IsPostQuantum ? PqStrKey.EncodePublicKey(_type, _algorithm, _pk) : Encode((byte)_type, false, _pk);
+
+    /// <summary>
+    /// Returns the short identifier of the key: the public key for Ed25519 and X25519 keys,
+    /// and the hash ID of the public key for post-quantum keys.
+    /// </summary>
+    /// <returns>The encoded identifier.</returns>
+    public string GetId() => IsPostQuantum ? PqStrKey.EncodeId(_type, _algorithm, _pk) : GetPublicKey();
 
     /// <summary>
     /// Signs a message with the private key of the <see cref="KeyPair"/> object.
@@ -178,10 +391,19 @@ public sealed class KeyPair : IDisposable
     /// <param name="message">The message to be signed.</param>
     /// <param name="signature">The memory to store the signature.</param>
     /// <exception cref="NKeysException">Thrown if the private key is not valid or there is an error during the signing process.</exception>
+    /// <remarks>
+    /// The signature memory must be <see cref="SignatureSize"/> bytes. ML-DSA keys sign with an empty context.
+    /// </remarks>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature)
     {
         if (_type == PrefixByte.Curve)
             ThrowInvalidCurveKeyOperationException();
+
+        if (_mldsa != null)
+        {
+            SignMLDsa(message.Span, signature.Span, ReadOnlySpan<byte>.Empty);
+            return;
+        }
 
         if (_sk.Length == 0)
             ThrowNoSecretKeyException();
@@ -210,6 +432,9 @@ public sealed class KeyPair : IDisposable
         if (_type == PrefixByte.Curve)
             ThrowInvalidCurveKeyOperationException();
 
+        if (_mldsa != null)
+            return VerifyMLDsa(message.Span, signature.Span, ReadOnlySpan<byte>.Empty);
+
         if (!MemoryMarshal.TryGetArray(message, out var messageArray))
             ThrowCouldNotGetArrayException(nameof(message));
 
@@ -217,6 +442,48 @@ public sealed class KeyPair : IDisposable
             ThrowCouldNotGetArrayException(nameof(signature));
 
         return Ed25519.Verify(signatureArray, messageArray, new ArraySegment<byte>(_pk));
+    }
+
+    /// <summary>
+    /// Signs a message under a context. A signature made under a context verifies only under that context.
+    /// </summary>
+    /// <param name="message">The message to be signed.</param>
+    /// <param name="signature">The memory to store the signature, <see cref="SignatureSize"/> bytes.</param>
+    /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as signing without one.</param>
+    /// <exception cref="NKeysException">Thrown if the context is too long, or not empty for an Ed25519 key, which has no contexts.</exception>
+    public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature, string context)
+    {
+        var contextBytes = ContextBytes(context);
+        if (contextBytes.Length == 0 || _type == PrefixByte.Curve)
+        {
+            Sign(message, signature);
+            return;
+        }
+
+        if (_mldsa == null)
+            ThrowContextNotSupportedException();
+
+        SignMLDsa(message.Span, signature.Span, contextBytes);
+    }
+
+    /// <summary>
+    /// Verifies the authenticity of a message using the given signature made under a context.
+    /// </summary>
+    /// <param name="message">The message to verify.</param>
+    /// <param name="signature">The signature to use for verification.</param>
+    /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as verifying without one.</param>
+    /// <returns><c>true</c> if the signature is valid under the context; otherwise, <c>false</c>.</returns>
+    /// <exception cref="NKeysException">Thrown if the context is too long, or not empty for an Ed25519 key, which has no contexts.</exception>
+    public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature, string context)
+    {
+        var contextBytes = ContextBytes(context);
+        if (contextBytes.Length == 0 || _type == PrefixByte.Curve)
+            return Verify(message, signature);
+
+        if (_mldsa == null)
+            ThrowContextNotSupportedException();
+
+        return VerifyMLDsa(message.Span, signature.Span, contextBytes);
     }
 
     /// <summary>
@@ -232,6 +499,18 @@ public sealed class KeyPair : IDisposable
         if (_type != PrefixByte.Curve)
         {
             throw new NKeysException("Curve key only operation");
+        }
+
+        if (_xwing != null)
+        {
+            if (data == null)
+                throw new ArgumentNullException(nameof(data));
+            if (receiver == null)
+                throw new ArgumentNullException(nameof(receiver));
+            if (_seed.Length == 0)
+                ThrowNoSeedException();
+
+            return _xwing.Seal(data, receiver);
         }
 
         var rpub = DecodePubCurveKey(receiver);
@@ -268,6 +547,18 @@ public sealed class KeyPair : IDisposable
         if (_type != PrefixByte.Curve)
         {
             throw new NKeysException("Curve key only operation");
+        }
+
+        if (_xwing != null)
+        {
+            if (input == null)
+                throw new ArgumentNullException(nameof(input));
+            if (sender == null)
+                throw new ArgumentNullException(nameof(sender));
+            if (_seed.Length == 0)
+                ThrowNoSeedException();
+
+            return _xwing.Open(input, sender);
         }
 
         if (input.Length < Vlen + CurveNonceLen + TweetNaCl.BoxBoxZeroBytes)
@@ -308,6 +599,8 @@ public sealed class KeyPair : IDisposable
         CryptoBytes.Wipe(_seed);
         CryptoBytes.Wipe(_sk);
         CryptoBytes.Wipe(_pk);
+        _mldsa?.Dispose();
+        _xwing?.Dispose();
     }
 
     internal static byte[] DecodePubCurveKey(string key)
@@ -342,6 +635,50 @@ public sealed class KeyPair : IDisposable
         }
 
         buf.Slice(1, CurveKeyLen).CopyTo(pub);
+    }
+
+    private static void CheckOptions(NKeysOptions options)
+    {
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+        if (options.MLDsaProvider == null || options.MLKemProvider == null || options.AesGcmProvider == null || options.Sha3Provider == null)
+            throw new ArgumentException("A provider is not set", nameof(options));
+    }
+
+    private static KeyPair FromPostQuantumSeed(PrefixByte prefix, NKeysAlgorithm algorithm, byte[] seed, NKeysOptions options)
+    {
+        // Validates the prefix and the seed length before any key material is derived.
+        PqStrKey.CheckSeed(prefix, algorithm, seed);
+
+        if (algorithm == NKeysAlgorithm.XWingMLDsa44)
+            return new KeyPair(seed, XWingKey.FromSeed(seed, options));
+
+        var key = options.MLDsaProvider.ImportSeed(algorithm, seed);
+        try
+        {
+            var publicKey = key.ExportPublicKey();
+            if (publicKey == null || publicKey.Length != PqStrKey.PublicKeySize(algorithm))
+                throw new NKeysException("ML-DSA provider returned a public key of the wrong length");
+
+            return new KeyPair(prefix, algorithm, seed, publicKey, key);
+        }
+        catch
+        {
+            key.Dispose();
+            throw;
+        }
+    }
+
+    private static byte[] ContextBytes(string context)
+    {
+        if (context == null)
+            throw new ArgumentNullException(nameof(context));
+
+        var bytes = Encoding.UTF8.GetBytes(context);
+        if (bytes.Length > NKeysContexts.MaxLength)
+            throw new NKeysException("Invalid context");
+
+        return bytes;
     }
 
     private static string Encode(byte prefixByte, bool seed, byte[] src)
@@ -463,6 +800,9 @@ public sealed class KeyPair : IDisposable
     };
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowContextNotSupportedException() => throw new NKeysException("Context not supported for this key");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowCouldNotGetArrayException(string param) => throw new NKeysException($"Could not get {param} array");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -485,4 +825,18 @@ public sealed class KeyPair : IDisposable
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowInvalidCurveKeyOperationException() => throw new NKeysException("Invalid curve key operation");
+
+    private void SignMLDsa(ReadOnlySpan<byte> message, Span<byte> signature, ReadOnlySpan<byte> context)
+    {
+        if (_seed.Length == 0)
+            ThrowNoSecretKeyException();
+
+        if (signature.Length != PqStrKey.SignatureSize(_algorithm))
+            throw new NKeysException("Invalid signature buffer size");
+
+        _mldsa!.Sign(message, context, signature);
+    }
+
+    private bool VerifyMLDsa(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context) =>
+        signature.Length == PqStrKey.SignatureSize(_algorithm) && _mldsa!.Verify(message, context, signature);
 }

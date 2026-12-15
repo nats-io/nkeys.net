@@ -18,6 +18,7 @@ foreach (var p in GetPrefixData())
 
 Public_key_from_seed();
 Api();
+Post_quantum();
 
 stopwatch.Stop();
 
@@ -131,6 +132,35 @@ void Public_key_from_seed()
 
     kp = KeyPair.FromSeed("SUAGDLNBWI2SGHDRYBHD63NH5FGZSVJUW2J7GAJZXWANQFLDW6G5SXZESU".ToCharArray());
     Assert.Equal("UBICBTHDKQRB4LIYA6BMIJ7EA2G7YS7FIWMMVKZJE6M3HS5IVCOLKDY2", kp.GetPublicKey());
+
+    Console.WriteLine("[OK]");
+}
+
+void Post_quantum()
+{
+    Console.Write("Post_quantum ");
+
+    if (!PlatformMLDsa.Instance.IsSupported || !PlatformMLKem.Instance.IsSupported)
+    {
+        Console.WriteLine("[SKIP: no ML-DSA or ML-KEM on this platform]");
+        return;
+    }
+
+    // Seed and ID from the Go nkeys test vectors (ml-dsa-44-user)
+    var user = KeyPair.FromSeed("SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR2");
+    Assert.Equal("UPQ2RSQ2A4EXFRD4A5SX6TABRQH7HDU5QEANGPMO5VNKNLFGAX64RPJW2JBQ", user.GetId());
+
+    var message = new ReadOnlyMemory<byte>([42, 43, 44]);
+    var signature = new byte[user.SignatureSize];
+    user.Sign(message, signature, NKeysContexts.ClientAuthNonceV1);
+    var verifier = KeyPair.FromPublicKey(user.GetPublicKey());
+    Assert.True(verifier.Verify(message, signature, NKeysContexts.ClientAuthNonceV1));
+    Assert.False(verifier.Verify(message, signature));
+
+    var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44);
+    var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44);
+    var opened = receiver.Open(sender.Seal(message.ToArray(), receiver.GetPublicKey()), sender.GetPublicKey());
+    Assert.True(opened.AsSpan().SequenceEqual(message.Span));
 
     Console.WriteLine("[OK]");
 }

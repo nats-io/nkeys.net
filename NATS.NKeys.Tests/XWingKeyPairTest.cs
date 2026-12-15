@@ -1,0 +1,356 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace NATS.NKeys.Tests;
+
+// X-Wing curve keys and xkv2 messages against testvectors/nkeys_pq_vectors.json from Go nkeys v0.5.1,
+// once per pair of ML-DSA and ML-KEM providers. Platform providers are left out where the platform has none.
+public class XWingKeyPairTest
+{
+    private static readonly JsonElement Root = Load();
+
+    public static IEnumerable<object[]> Providers => ProviderNames.Select(n => new object[] { n });
+
+    private static IEnumerable<string> ProviderNames
+    {
+        get
+        {
+            if (PlatformMLDsa.Instance.IsSupported && PlatformMLKem.Instance.IsSupported && PlatformAesGcm.Instance.IsSupported)
+                yield return "platform";
+            yield return "bouncycastle";
+            yield return "managed-mldsa";
+        }
+    }
+
+    [Fact]
+    public void Xkv1_vector_opens()
+    {
+        var v = Find("xkey_vectors", "xkv1-two-party-decrypt");
+        var senderPublicKey = Str(v, "sender_public_key");
+        using var sender = KeyPair.FromSeed(ClassicalCurveSeed(Str(v, "sender_raw_seed_hex")).AsSpan());
+        using var recipient = KeyPair.FromSeed(ClassicalCurveSeed(Str(v, "recipient_raw_seed_hex")).AsSpan());
+        Assert.Equal(NKeysAlgorithm.X25519, recipient.Algorithm);
+        Assert.Equal(senderPublicKey, sender.GetPublicKey());
+        Assert.Equal(Str(v, "recipient_public_key"), recipient.GetPublicKey());
+        Assert.Equal(Str(v, "recipient_id"), recipient.GetId());
+        Assert.Equal(FromHex(Str(v, "plaintext_hex")), recipient.Open(FromHex(Str(v, "ciphertext_hex")), senderPublicKey));
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Key_pair_from_seed_matches_go(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        var v = Find("vectors", "xwing-ml-dsa-44-curve");
+        var seed = Str(v, "seed");
+
+        using var kp = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+        Assert.Equal(PrefixByte.Curve, kp.Prefix);
+        Assert.Equal(NKeysAlgorithm.XWingMLDsa44, kp.Algorithm);
+        Assert.Equal(seed, kp.GetSeed());
+        Assert.Equal(Str(v, "public_key"), kp.GetPublicKey());
+        Assert.Equal(Str(v, "id"), kp.GetId());
+        Assert.True(KeyPair.IsValidPublicKey(PrefixByte.Curve, kp.GetPublicKey().AsSpan()));
+
+        // A curve key does not sign.
+        Assert.Throws<NKeysException>(() => kp.SignatureSize);
+        Assert.Throws<NKeysException>(() => kp.Sign(new byte[1], new byte[2420]));
+        Assert.Throws<NKeysException>(() => kp.Verify(new byte[1], new byte[2420]));
+
+        // A public key cannot seal, open or give a seed.
+        using var pub = KeyPair.FromPublicKey(kp.GetPublicKey().AsSpan(), new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+        Assert.Equal(kp.GetPublicKey(), pub.GetPublicKey());
+        Assert.Equal(kp.GetId(), pub.GetId());
+        Assert.Throws<NKeysException>(() => pub.GetSeed());
+        Assert.Throws<NKeysException>(() => pub.Seal(new byte[1], kp.GetPublicKey()));
+        Assert.Throws<NKeysException>(() => pub.Open(new byte[4096], kp.GetPublicKey()));
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(kp.GetId().AsSpan(), new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes }));
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Xkv2_vector_opens(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        var v = Find("xkey_vectors", "xkv2-two-party-decrypt");
+        var senderPublicKey = Str(v, "sender_public_key");
+        var plaintext = FromHex(Str(v, "plaintext_hex"));
+        var ciphertext = FromHex(Str(v, "ciphertext_hex"));
+
+        using var sender = FromRawSeed(Str(v, "sender_raw_seed_hex"), mldsa, mlkem, aes);
+        using var recipient = FromRawSeed(Str(v, "recipient_raw_seed_hex"), mldsa, mlkem, aes);
+        Assert.Equal(senderPublicKey, sender.GetPublicKey());
+        Assert.Equal(Str(v, "sender_id"), sender.GetId());
+        Assert.Equal(Str(v, "recipient_public_key"), recipient.GetPublicKey());
+        Assert.Equal(Str(v, "recipient_id"), recipient.GetId());
+
+        Assert.Equal(plaintext, recipient.Open(ciphertext, senderPublicKey));
+
+        // Only the named recipient opens it, and only from the named sender.
+        Assert.Throws<NKeysException>(() => sender.Open(ciphertext, senderPublicKey));
+        Assert.Throws<NKeysException>(() => recipient.Open(ciphertext, recipient.GetPublicKey()));
+        Assert.Throws<NKeysException>(() => recipient.Open(ciphertext, sender.GetId()));
+
+        // Any changed byte is refused: version, KEM ciphertext, X25519 share, signature, plaintext, tag.
+        foreach (var index in new[] { 0, 4, 1000, 1100, 1124, 1124 + 2420, ciphertext.Length - 1 })
+        {
+            var changed = (byte[])ciphertext.Clone();
+            changed[index] ^= 1;
+            Assert.Throws<NKeysException>(() => recipient.Open(changed, senderPublicKey));
+        }
+
+        Assert.Throws<NKeysException>(() => recipient.Open(ciphertext.AsSpan(0, ciphertext.Length - 1).ToArray(), senderPublicKey));
+        Assert.Throws<NKeysException>(() => recipient.Open(ciphertext.AsSpan(0, 4 + 1120 + 2420 + 15).ToArray(), senderPublicKey));
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Seal_opens_under_every_provider(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+        Assert.StartsWith("SXPQW", sender.GetSeed());
+        Assert.StartsWith("XPQW", sender.GetPublicKey());
+        Assert.NotEqual(sender.GetPublicKey(), sender.GetId());
+
+        foreach (var size in new[] { 0, 1, 1000 })
+        {
+            var data = new byte[size];
+            new Random(size).NextBytes(data);
+
+            foreach (var other in ProviderNames)
+            {
+                var (otherMLDsa, otherMLKem, otherAes) = Provider(other);
+                using var recipient = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = otherMLDsa, MLKemProvider = otherMLKem, AesGcmProvider = otherAes });
+
+                var sealed1 = sender.Seal(data, recipient.GetPublicKey());
+                var sealed2 = sender.Seal(data, recipient.GetPublicKey());
+                Assert.Equal(4 + 1120 + 2420 + size + 16, sealed1.Length);
+                Assert.Equal("xkv2", Encoding.ASCII.GetString(sealed1, 0, 4));
+                Assert.NotEqual(sealed1, sealed2);
+                Assert.Equal(data, recipient.Open(sealed1, sender.GetPublicKey()));
+                Assert.Equal(data, recipient.Open(sealed2, sender.GetPublicKey()));
+            }
+        }
+
+        // The recipient must be a full X-Wing public key.
+        using var classical = KeyPair.CreatePair(PrefixByte.Curve);
+        using var user = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, new NKeysOptions { MLDsaProvider = mldsa });
+        Assert.Throws<NKeysException>(() => sender.Seal(new byte[1], classical.GetPublicKey()));
+        Assert.Throws<NKeysException>(() => sender.Seal(new byte[1], user.GetPublicKey()));
+        Assert.Throws<NKeysException>(() => sender.Seal(new byte[1], sender.GetId()));
+
+        // The two message formats do not mix.
+        var xkv1 = classical.Seal(new byte[4096], classical.GetPublicKey());
+        Assert.Throws<NKeysException>(() => sender.Open(xkv1, sender.GetPublicKey()));
+        Assert.Throws<NKeysException>(() => classical.Seal(new byte[1], sender.GetPublicKey()));
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Recipient_with_low_order_x25519_key_is_refused(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+        var raw = Internal.PqStrKey.DecodePublicKey(sender.GetPublicKey().AsSpan(), out _, out _);
+        Array.Clear(raw, 1184, 32);
+        var recipient = Internal.PqStrKey.EncodePublicKey(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, raw);
+        Assert.Throws<NKeysException>(() => sender.Seal(new byte[1], recipient));
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Malformed_peer_keys_and_shares_are_refused(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+        using var recipient = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+        var data = new byte[] { 1, 2, 3 };
+        var message = sender.Seal(data, recipient.GetPublicKey());
+
+        // An ML-KEM encapsulation key with a coefficient that is not reduced (0xFFF) fails the FIPS 203 check.
+        var raw = Internal.PqStrKey.DecodePublicKey(sender.GetPublicKey().AsSpan(), out _, out _);
+        raw[0] = 0xFF;
+        raw[1] |= 0x0F;
+        var badKey = Internal.PqStrKey.EncodePublicKey(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, raw);
+        Assert.Throws<NKeysException>(() => sender.Seal(data, badKey));
+        Assert.Throws<NKeysException>(() => recipient.Open(message, badKey));
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(badKey.AsSpan(), new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes }));
+
+        // A low-order X25519 share in the message.
+        var changed = (byte[])message.Clone();
+        Array.Clear(changed, 4 + 1088, 32);
+        Assert.Throws<NKeysException>(() => recipient.Open(changed, sender.GetPublicKey()));
+
+        // A disposed key does not seal or open.
+        var publicKey = recipient.GetPublicKey();
+        using var disposed = KeyPair.FromSeed(sender.GetSeed().AsSpan(), new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+        disposed.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => disposed.Seal(data, publicKey));
+        Assert.Throws<ObjectDisposedException>(() => disposed.Open(message, publicKey));
+    }
+
+    [Fact]
+    public void Managed_keccak_matches_known_answers()
+    {
+        var digest = new byte[32];
+        Internal.Keccak.ManagedSha3_256(ReadOnlySpan<byte>.Empty, digest);
+        Assert.Equal("a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a", ToHex(digest));
+        Internal.Keccak.ManagedSha3_256(Encoding.ASCII.GetBytes("abc"), digest);
+        Assert.Equal("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", ToHex(digest));
+
+        var output = new byte[32];
+        Internal.Keccak.ManagedShake256(ReadOnlySpan<byte>.Empty, output);
+        Assert.Equal("46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f", ToHex(output));
+
+#if NET8_0_OR_GREATER
+        // Across the block boundary, against the platform where it has SHA-3.
+        if (!System.Security.Cryptography.Shake256.IsSupported || !System.Security.Cryptography.SHA3_256.IsSupported)
+            return;
+
+        foreach (var length in new[] { 1, 135, 136, 137, 271, 272, 273, 1000 })
+        {
+            var input = new byte[length];
+            new Random(length).NextBytes(input);
+
+            var managed = new byte[300];
+            Internal.Keccak.ManagedShake256(input, managed);
+            Assert.Equal(System.Security.Cryptography.Shake256.HashData(input, 300), managed);
+
+            Internal.Keccak.ManagedSha3_256(input, digest);
+            Assert.Equal(System.Security.Cryptography.SHA3_256.HashData(input), digest);
+        }
+#endif
+    }
+
+    [Fact]
+    public void Sha3_provider_is_used_and_matches_the_default()
+    {
+        var v = Find("vectors", "xwing-ml-dsa-44-curve");
+        var sha3 = new BouncyCastleSha3();
+        var options = new NKeysOptions
+        {
+            MLDsaProvider = BouncyCastleMLDsa.Hedged,
+            MLKemProvider = BouncyCastleMLKem.Instance,
+            AesGcmProvider = BouncyCastleAesGcm.Instance,
+            Sha3Provider = sha3,
+        };
+
+        // The public key of the Go vector comes out only if the seed expansion is right.
+        using var kp = KeyPair.FromSeed(Str(v, "seed").AsSpan(), options);
+        Assert.Equal(Str(v, "public_key"), kp.GetPublicKey());
+        Assert.Equal(1, sha3.ShakeCalls);
+
+        // A key that uses the default SHA-3 opens what this one seals, and the reverse.
+        var defaults = new NKeysOptions
+        {
+            MLDsaProvider = BouncyCastleMLDsa.Hedged,
+            MLKemProvider = BouncyCastleMLKem.Instance,
+            AesGcmProvider = BouncyCastleAesGcm.Instance,
+        };
+        using var other = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, defaults);
+        var data = Encoding.ASCII.GetBytes("hello");
+        Assert.Equal(data, other.Open(kp.Seal(data, other.GetPublicKey()), kp.GetPublicKey()));
+        Assert.Equal(data, kp.Open(other.Seal(data, kp.GetPublicKey()), other.GetPublicKey()));
+        Assert.Equal(2, sha3.DigestCalls);
+    }
+
+    [Fact]
+    public void Sha3_provider_that_is_not_supported_is_refused()
+    {
+        var v = Find("vectors", "xwing-ml-dsa-44-curve");
+        var options = new NKeysOptions
+        {
+            MLDsaProvider = BouncyCastleMLDsa.Hedged,
+            MLKemProvider = BouncyCastleMLKem.Instance,
+            AesGcmProvider = BouncyCastleAesGcm.Instance,
+            Sha3Provider = new BouncyCastleSha3 { IsSupported = false },
+        };
+        Assert.Throws<PlatformNotSupportedException>(() => KeyPair.FromSeed(Str(v, "seed").AsSpan(), options));
+    }
+
+    [Fact]
+    public void Options_must_be_set()
+    {
+        Assert.True(DefaultSha3.Instance.IsSupported);
+        Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, null!));
+        Assert.Throws<ArgumentException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, new NKeysOptions { MLDsaProvider = null! }));
+        Assert.Throws<ArgumentException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { Sha3Provider = null! }));
+    }
+
+    [Fact]
+    public void Default_aes_gcm_needs_net8()
+    {
+        var v = Find("vectors", "xwing-ml-dsa-44-curve");
+        var publicKey = Str(v, "public_key");
+        Assert.True(KeyPair.IsValidPublicKey(PrefixByte.Curve, publicKey.AsSpan()));
+#if NET8_0_OR_GREATER
+        Assert.True(PlatformAesGcm.Instance.IsSupported);
+#else
+        Assert.False(PlatformAesGcm.Instance.IsSupported);
+
+        // Without AES-GCM a key still loads and gives its strings; only sealing and opening need it.
+        using var kp = KeyPair.FromSeed(Str(v, "seed").AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = BouncyCastleMLKem.Instance });
+        using var pub = KeyPair.FromPublicKey(publicKey.AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = BouncyCastleMLKem.Instance });
+        Assert.Equal(publicKey, kp.GetPublicKey());
+        Assert.Equal(kp.GetId(), pub.GetId());
+        Assert.Throws<PlatformNotSupportedException>(() => kp.Seal(new byte[1], publicKey));
+        Assert.Throws<PlatformNotSupportedException>(() => kp.Open(new byte[4096], publicKey));
+#endif
+    }
+
+    private static KeyPair FromRawSeed(string hex, IMLDsaProvider mldsa, IMLKemProvider mlkem, IAesGcmProvider aes)
+    {
+        var seed = Internal.PqStrKey.EncodeSeed(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, FromHex(hex));
+        return KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes });
+    }
+
+    private static (IMLDsaProvider MLDsa, IMLKemProvider MLKem, IAesGcmProvider Aes) Provider(string name) => name switch
+    {
+        "platform" => (PlatformMLDsa.Instance, PlatformMLKem.Instance, PlatformAesGcm.Instance),
+        "bouncycastle" => (BouncyCastleMLDsa.Hedged, BouncyCastleMLKem.Instance, BouncyCastleAesGcm.Instance),
+        "managed-mldsa" => (ManagedMLDsa.Hedged, BouncyCastleMLKem.Instance, BouncyCastleAesGcm.Instance),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    // "SX" seed: two prefix bytes, the 32-byte seed, CRC16.
+    private static string ClassicalCurveSeed(string hex)
+    {
+        var raw = new byte[36];
+        raw[0] = 149;
+        raw[1] = 192;
+        FromHex(hex).CopyTo(raw, 2);
+        var crc = Internal.Crc16.Checksum(raw.AsSpan(0, 34));
+        raw[34] = (byte)crc;
+        raw[35] = (byte)(crc >> 8);
+        var chars = new char[Base32.GetEncodedLength(raw)];
+        Base32.ToBase32(raw, chars);
+        return new string(chars);
+    }
+
+    private static string Str(JsonElement v, string property) => v.GetProperty(property).GetString()!;
+
+    private static JsonElement Find(string array, string name) =>
+        Root.GetProperty(array).EnumerateArray().Single(v => Str(v, "name") == name);
+
+    private static byte[] FromHex(string hex)
+    {
+        var bytes = new byte[hex.Length / 2];
+        for (var i = 0; i < bytes.Length; i++)
+            bytes[i] = Convert.ToByte(hex.Substring(2 * i, 2), 16);
+        return bytes;
+    }
+
+    private static string ToHex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
+
+    private static JsonElement Load()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText("nkeys_pq_vectors.json"));
+        return doc.RootElement.Clone();
+    }
+}
