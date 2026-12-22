@@ -71,12 +71,11 @@ internal static class KeyStrings
         return true;
     }
 
-    /// <summary>Role and algorithm of the key an encoded seed holds. Outer whitespace is trimmed.</summary>
+    /// <summary>Role and algorithm of the key an encoded seed holds. Nothing is trimmed.</summary>
     public static bool TryClassifySeed(ReadOnlySpan<char> seed, out PrefixByte prefix, out NKeysAlgorithm algorithm)
     {
         prefix = default;
         algorithm = default;
-        seed = seed.Trim();
         if (seed.Length == 0 || seed.Length > PqStrKey.MaxEncodedSeedLength)
         {
             return false;
@@ -129,6 +128,20 @@ internal static class KeyStrings
         }
     }
 
+    /// <summary>True for the small-order Ed25519 encodings, the sign bit ignored. The key is 32 bytes.</summary>
+    public static bool IsSmallOrder(ReadOnlySpan<byte> key)
+    {
+        foreach (var bad in SmallOrderKeys)
+        {
+            if ((key[31] & 127) == bad[31] && key.Slice(0, 31).SequenceEqual(bad.AsSpan(0, 31)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // Canonical Base32 and CRC16, a public role, and the classical header (low three bits zero).
     // validKey is true when the payload is 32 bytes and, for Ed25519, not a small-order point.
     private static bool TryDecodeClassical(ReadOnlySpan<char> text, out PrefixByte prefix, out NKeysAlgorithm algorithm, out bool validKey)
@@ -164,17 +177,4 @@ internal static class KeyStrings
     private static bool IsPublicRole(byte role) =>
         role is NKeysConstants.PrefixByteAccount or NKeysConstants.PrefixByteCluster or NKeysConstants.PrefixByteOperator
             or NKeysConstants.PrefixByteServer or NKeysConstants.PrefixByteUser or NKeysConstants.PrefixByteCurve;
-
-    private static bool IsSmallOrder(ReadOnlySpan<byte> key)
-    {
-        foreach (var bad in SmallOrderKeys)
-        {
-            if ((key[31] & 127) == bad[31] && key.Slice(0, 31).SequenceEqual(bad.AsSpan(0, 31)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 }

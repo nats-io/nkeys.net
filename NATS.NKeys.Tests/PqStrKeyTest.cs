@@ -150,7 +150,9 @@ public class PqStrKeyTest
         Assert.True(KeyPair.IsValidId(role, id.AsSpan()));
         Assert.False(KeyPair.IsValidId(role == PrefixByte.User ? PrefixByte.Account : PrefixByte.User, id.AsSpan()));
 
-        Assert.True(KeyPair.TryGetSeedInfo((" " + Str(v, "seed") + "\n").AsSpan(), out var seedRole, out var seedAlgorithm));
+        Assert.True(KeyPair.TryGetSeedInfo(Str(v, "seed").AsSpan(), out var seedRole, out var seedAlgorithm));
+        Assert.False(KeyPair.TryGetSeedInfo((" " + Str(v, "seed")).AsSpan(), out _, out _));
+        Assert.False(KeyPair.TryGetSeedInfo((Str(v, "seed") + "\n").AsSpan(), out _, out _));
         Assert.Equal(role, seedRole);
         Assert.Equal(algorithm, seedAlgorithm);
         Assert.False(KeyPair.TryGetSeedInfo(publicKey.AsSpan(), out _, out _));

@@ -17,6 +17,7 @@ namespace NATS.NKeys;
 public sealed class KeyPair : IDisposable
 {
     private const int CurveKeyLen = 32;
+    private const int ClassicalPublicKeyLength = 32;
     private const int CurveDecodeLen = 35;
     private const int CurveNonceLen = 24;
     private const string XKeyVersionV1 = "xkv1";
@@ -110,15 +111,8 @@ public sealed class KeyPair : IDisposable
             return role == prefix;
         }
 
-        Span<byte> buffer = stackalloc byte[64];
-        Decode(publicKey, buffer);
-        var prefixByte = TypeFromPrefix(buffer[0]);
-        if (!prefixByte.HasValue)
-        {
-            throw new NKeysException("Not a valid public NKey");
-        }
-
-        return prefixByte.Value == prefix;
+        Span<byte> key = stackalloc byte[ClassicalPublicKeyLength];
+        return DecodeClassicalPublicKey(publicKey, key) == prefix;
     }
 
     /// <summary>
@@ -156,7 +150,7 @@ public sealed class KeyPair : IDisposable
     /// <summary>
     /// Reads the role and algorithm of the key an encoded seed holds, without creating the key.
     /// </summary>
-    /// <param name="encodedSeed">The encoded seed. Leading and trailing whitespace is ignored.</param>
+    /// <param name="encodedSeed">The encoded seed. Whitespace is not trimmed.</param>
     /// <param name="prefix">The role of the key.</param>
     /// <param name="algorithm">The algorithm of the key.</param>
     /// <returns><c>true</c> if the text is a valid seed; otherwise, <c>false</c>.</returns>
@@ -193,16 +187,9 @@ public sealed class KeyPair : IDisposable
             return new KeyPair(role, algorithm, Array.Empty<byte>(), raw, options.MLDsaProvider.ImportPublicKey(algorithm, raw));
         }
 
-        Span<byte> buffer = stackalloc byte[64];
-        var len = Decode(publicKey, buffer);
-        var prefix = buffer[0];
-        var prefixByte = TypeFromPrefix(prefix);
-        if (!prefixByte.HasValue)
-        {
-            throw new NKeysException("Not a valid public NKey");
-        }
-
-        return new KeyPair(prefixByte.Value, Array.Empty<byte>(), Array.Empty<byte>(), buffer.Slice(1, len - 1).ToArray());
+        Span<byte> key = stackalloc byte[ClassicalPublicKeyLength];
+        var prefix = DecodeClassicalPublicKey(publicKey, key);
+        return new KeyPair(prefix, Array.Empty<byte>(), Array.Empty<byte>(), key.ToArray());
     }
 
     /// <summary>
@@ -720,32 +707,79 @@ public sealed class KeyPair : IDisposable
         return new string(chars);
     }
 
+    // An Ed25519 or X25519 public key string: one prefix byte with no bits set below the role,
+    // a 32-byte key and the CRC16. An Ed25519 key of small order is refused: every signature
+    // verifies under such a key.
+    private static PrefixByte DecodeClassicalPublicKey(ReadOnlySpan<char> publicKey, Span<byte> key)
+    {
+        Span<byte> buffer = stackalloc byte[64];
+        var len = Decode(publicKey, buffer);
+        var prefix = TypeFromPrefix(buffer[0]);
+        if (!prefix.HasValue || len != 1 + ClassicalPublicKeyLength)
+        {
+            throw new NKeysException("Not a valid public NKey");
+        }
+
+        var raw = buffer.Slice(1, ClassicalPublicKeyLength);
+        if (prefix.Value != PrefixByte.Curve && KeyStrings.IsSmallOrder(raw))
+        {
+            throw new NKeysException("Not a valid public NKey");
+        }
+
+        raw.CopyTo(key);
+        return prefix.Value;
+    }
+
+    // Canonical Base32 only (no padding, no dangling character, zero trailing bits), then the
+    // CRC16. Returns the length without the CRC16.
     private static int Decode(ReadOnlySpan<char> src, Span<byte> buffer)
     {
-        var length = Base32.GetDataLength(src);
-
-        if (length > buffer.Length)
+        // 8 characters carry 5 bytes: anything longer cannot fit, and is refused before it is decoded.
+        if (src.Length > (buffer.Length * 8 / 5) + 1)
             ThrowDataTooLargeException("decode");
 
-        var len = Base32.FromBase32(src, buffer);
+        if (!StrictBase32.TryDecode(src, out var raw))
+            throw new NKeysException("Invalid encoded key");
 
-        var crc = (ushort)(buffer[len - 2] | buffer[len - 1] << 8);
+        try
+        {
+            var len = raw.Length;
+            if (len > buffer.Length)
+                ThrowDataTooLargeException("decode");
 
-        var data = buffer.Slice(0, len - 2);
+            // A prefix byte and the CRC16 at least.
+            if (len < 3)
+                throw new NKeysException("Invalid encoded key");
 
-        if (crc != Crc16.Checksum(data))
-            ThrowInvalidCrcException();
+            var crc = (ushort)(raw[len - 2] | raw[len - 1] << 8);
+            var data = raw.AsSpan(0, len - 2);
+            if (crc != Crc16.Checksum(data))
+                ThrowInvalidCrcException();
 
-        return data.Length;
+            data.CopyTo(buffer);
+            return data.Length;
+        }
+        finally
+        {
+            // The text may be a seed.
+            Array.Clear(raw, 0, raw.Length);
+        }
     }
 
     private static void DecodeSeed(ReadOnlySpan<byte> raw, out ReadOnlySpan<byte> buffer, out PrefixByte type)
     {
+        // The length first: the prefix below is read from the first two bytes.
+        if (raw.Length != 34)
+        {
+            ThrowInvalidSeedException();
+        }
+
         // Need to do the reverse here to get back to internal representation.
         var b1 = (byte)(raw[0] & 248);  // 248 = 11111000
         var prefix = (byte)((raw[0] & 7) << 5 | ((raw[1] & 248) >> 3)); // 7 = 00000111
 
-        if (b1 != NKeysConstants.PrefixByteSeed)
+        // The three bits below the role are not part of it and are zero in every seed.
+        if (b1 != NKeysConstants.PrefixByteSeed || (raw[1] & 7) != 0)
         {
             ThrowInvalidSeedException();
         }
@@ -757,11 +791,6 @@ public sealed class KeyPair : IDisposable
         }
 
         type = prefixByte!.Value;
-
-        if (raw.Length != 34)
-        {
-            ThrowInvalidSeedException();
-        }
 
         // Trim off the first two bytes e.g. SU... bit in base32 encoded form
         buffer = raw.Slice(2, raw.Length - 2);

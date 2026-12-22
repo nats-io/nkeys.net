@@ -554,4 +554,137 @@ public class NKeysTest(ITestOutputHelper output)
         Assert.Throws<NKeysException>(() => pair.GetSeed());
         Assert.Throws<NKeysException>(() => pair.Sign(default, default));
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("A")]
+    [InlineData("AA")]
+    [InlineData("AAAA")]
+    public void Too_short_input_is_refused(string text)
+    {
+        // Fewer bytes than a prefix and the CRC16.
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(text));
+        Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+    }
+
+    [Fact]
+    public void Whitespace_only_input_is_refused()
+    {
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(" \n"));
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(" \n"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(31)]
+    [InlineData(33)]
+    public void Public_key_of_the_wrong_length_is_refused(int length)
+    {
+        var key = new byte[length];
+        for (var i = 0; i < length; i++)
+        {
+            key[i] = (byte)(i + 1);
+        }
+
+        var text = EncodeRaw([(byte)PrefixByte.User, .. key]);
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+        Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+    }
+
+    [Theory]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000080")]
+    [InlineData("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05")]
+    [InlineData("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")]
+    [InlineData("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    public void Small_order_public_key_is_refused(string hex)
+    {
+        var key = new byte[32];
+        for (var i = 0; i < key.Length; i++)
+        {
+            key[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        }
+
+        var text = EncodeRaw([(byte)PrefixByte.User, .. key]);
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+        Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+
+        // The rule is for Ed25519 keys. A curve key is not a point on that curve.
+        using var curve = KeyPair.FromPublicKey(EncodeRaw([(byte)PrefixByte.Curve, .. key]));
+        Assert.Equal(PrefixByte.Curve, curve.Prefix);
+    }
+
+    [Fact]
+    public void Text_that_is_not_canonical_base32_is_refused()
+    {
+        using var pair = KeyPair.CreatePair(PrefixByte.User);
+        var publicKey = pair.GetPublicKey();
+        var seed = pair.GetSeed();
+
+        foreach (var text in new[] { publicKey + "=", publicKey.Insert(8, "="), publicKey + "A", publicKey + "7", publicKey.ToLowerInvariant() })
+        {
+            Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+            Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+        }
+
+        // A seed is 36 bytes in 58 characters, so the last character carries two unused bits.
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        var last = alphabet.IndexOf(seed[seed.Length - 1]);
+        Assert.Equal(0, last & 3);
+        var trailingBits = seed.Substring(0, seed.Length - 1) + alphabet[last | 1];
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(trailingBits));
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(seed + "="));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(7)]
+    public void Seed_with_bits_set_below_the_role_is_refused(int bits)
+    {
+        var raw = new byte[34];
+        raw[0] = (byte)((18 << 3) | ((byte)PrefixByte.User >> 5));
+        raw[1] = (byte)((((byte)PrefixByte.User & 31) << 3) | bits);
+        for (var i = 2; i < raw.Length; i++)
+        {
+            raw[i] = (byte)i;
+        }
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(EncodeRaw(raw)));
+
+        raw[1] = (byte)(((byte)PrefixByte.User & 31) << 3);
+        using var pair = KeyPair.FromSeed(EncodeRaw(raw));
+        Assert.Equal(PrefixByte.User, pair.Prefix);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(33)]
+    public void Short_seed_with_a_valid_checksum_is_refused(int length)
+    {
+        // A seed prefix, then too few bytes, with the CRC16 a decoder checks first.
+        var data = new byte[length];
+        data[0] = 18 << 3;
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(EncodeRaw(data)));
+    }
+
+    // Base32 of the bytes followed by their CRC16, with none of the checks an encoder makes.
+    private static string EncodeRaw(byte[] data)
+    {
+        var raw = new byte[data.Length + 2];
+        data.CopyTo(raw, 0);
+        var crc = NATS.NKeys.Internal.Crc16.Checksum(raw.AsSpan(0, data.Length));
+        raw[data.Length] = (byte)crc;
+        raw[data.Length + 1] = (byte)(crc >> 8);
+        var chars = new char[Base32.GetEncodedLength(raw)];
+        return new string(chars, 0, Base32.ToBase32(raw, chars));
+    }
 }
