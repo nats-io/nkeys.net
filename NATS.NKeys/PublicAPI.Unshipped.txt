@@ -108,3 +108,5 @@ static NATS.NKeys.KeyPair.FromPublicKey(System.ReadOnlySpan<char> publicKey, NAT
 static NATS.NKeys.KeyPair.FromSeed(System.ReadOnlySpan<char> encodedSeed, NATS.NKeys.NKeysOptions! options) -> NATS.NKeys.KeyPair!
 static NATS.NKeys.NKeysOptions.Default.get -> NATS.NKeys.NKeysOptions!
 static readonly NATS.NKeys.DefaultSha3.Instance -> NATS.NKeys.DefaultSha3!
+static NATS.NKeys.KeyPair.CreatePair(NATS.NKeys.PrefixByte prefix, NATS.NKeys.NKeysAlgorithm algorithm, System.Security.Cryptography.RandomNumberGenerator! rng) -> NATS.NKeys.KeyPair!
+static NATS.NKeys.KeyPair.CreatePair(NATS.NKeys.PrefixByte prefix, NATS.NKeys.NKeysAlgorithm algorithm, System.Security.Cryptography.RandomNumberGenerator! rng, NATS.NKeys.NKeysOptions! options) -> NATS.NKeys.KeyPair!

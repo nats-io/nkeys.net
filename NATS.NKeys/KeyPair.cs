@@ -269,43 +269,32 @@ public sealed class KeyPair : IDisposable
     }
 
     /// <summary>
-    /// Creates a new <see cref="KeyPair"/> object with the specified prefix.
+    /// Creates a new Ed25519 <see cref="KeyPair"/> object with the specified prefix, or an X25519 one for <see cref="PrefixByte.Curve"/>.
     /// </summary>
     /// <param name="prefix">The prefix byte to use for the key pair.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
+    /// <remarks>
+    /// Kept for existing callers. Use <see cref="CreatePair(PrefixByte, NKeysAlgorithm)"/>, which names the algorithm.
+    /// </remarks>
+    [Obsolete("Use CreatePair(PrefixByte, NKeysAlgorithm) and name the algorithm. This overload creates an Ed25519 key, or an X25519 key for PrefixByte.Curve.")]
     public static KeyPair CreatePair(PrefixByte prefix)
     {
         using var rng = RandomNumberGenerator.Create();
-        return CreatePair(prefix, rng);
+        return CreateClassicalPair(prefix, rng);
     }
 
     /// <summary>
-    /// Creates a <see cref="KeyPair"/> object with a specified prefix and random number generator.
+    /// Creates a new Ed25519 <see cref="KeyPair"/> object with a specified prefix and random number generator, or an X25519 one for <see cref="PrefixByte.Curve"/>.
     /// </summary>
     /// <param name="prefix">The prefix byte for the <see cref="KeyPair"/> object. Must be a valid prefix.</param>
     /// <param name="rng">The random number generator used to generate the seed.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
     /// <exception cref="NKeysException">Thrown if the prefix is not valid.</exception>
-    public static KeyPair CreatePair(PrefixByte prefix, RandomNumberGenerator rng)
-    {
-        if (!IsValidPublicPrefixByte((byte)prefix))
-            throw new NKeysException("Invalid prefix");
-
-        var seed = new byte[32];
-        rng.GetBytes(seed);
-        var sk = Ed25519.ExpandedPrivateKeyFromSeed(seed);
-        byte[] pk;
-        if (prefix == PrefixByte.Curve)
-        {
-            pk = Curve25519.ScalarMultiplication(seed, Curve25519.Basepoint);
-        }
-        else
-        {
-            pk = Ed25519.PublicKeyFromSeed(seed);
-        }
-
-        return new KeyPair(prefix, seed, sk, pk);
-    }
+    /// <remarks>
+    /// Kept for existing callers. Use <see cref="CreatePair(PrefixByte, NKeysAlgorithm, RandomNumberGenerator)"/>, which names the algorithm.
+    /// </remarks>
+    [Obsolete("Use CreatePair(PrefixByte, NKeysAlgorithm, RandomNumberGenerator) and name the algorithm. This overload creates an Ed25519 key, or an X25519 key for PrefixByte.Curve.")]
+    public static KeyPair CreatePair(PrefixByte prefix, RandomNumberGenerator rng) => CreateClassicalPair(prefix, rng);
 
     /// <summary>
     /// Creates a new <see cref="KeyPair"/> object with the specified prefix and algorithm.
@@ -329,34 +318,41 @@ public sealed class KeyPair : IDisposable
     {
         CheckOptions(options);
 
-        switch (algorithm)
-        {
-        case NKeysAlgorithm.Ed25519 when prefix != PrefixByte.Curve:
-        case NKeysAlgorithm.X25519 when prefix == PrefixByte.Curve:
-            return CreatePair(prefix);
-        case NKeysAlgorithm.MLDsa44:
-        case NKeysAlgorithm.MLDsa65:
-        case NKeysAlgorithm.MLDsa87:
-        case NKeysAlgorithm.XWingMLDsa44:
-            var seed = new byte[PqStrKey.SeedLength];
-            try
-            {
-                using (var rng = RandomNumberGenerator.Create())
-                {
-                    rng.GetBytes(seed);
-                }
+        using var rng = RandomNumberGenerator.Create();
+        return CreatePairCore(prefix, algorithm, rng, options);
+    }
 
-                return FromPostQuantumSeed(prefix, algorithm, seed, options);
-            }
-            catch
-            {
-                CryptoBytes.Wipe(seed);
-                throw;
-            }
+    /// <summary>
+    /// Creates a new <see cref="KeyPair"/> object with the specified prefix and algorithm, taking the seed from the given random number generator.
+    /// </summary>
+    /// <param name="prefix">The prefix byte to use for the key pair.</param>
+    /// <param name="algorithm">The algorithm: Ed25519 or ML-DSA for signing prefixes, X25519 or X-Wing for <see cref="PrefixByte.Curve"/>.</param>
+    /// <param name="rng">The random number generator used to generate the 32-byte seed.</param>
+    /// <returns>A new <see cref="KeyPair"/> object.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if the random number generator is null.</exception>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for ML-DSA where the platform has none.</exception>
+    public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm, RandomNumberGenerator rng) => CreatePair(prefix, algorithm, rng, NKeysOptions.Default);
 
-        default:
-            throw new NKeysException("Invalid prefix for the algorithm");
-        }
+    /// <summary>
+    /// Creates a new <see cref="KeyPair"/> object with the specified prefix and algorithm, taking the seed from the given random number generator
+    /// and using the given implementations for a post-quantum algorithm.
+    /// </summary>
+    /// <param name="prefix">The prefix byte to use for the key pair.</param>
+    /// <param name="algorithm">The algorithm: Ed25519 or ML-DSA for signing prefixes, X25519 or X-Wing for <see cref="PrefixByte.Curve"/>.</param>
+    /// <param name="rng">The random number generator used to generate the 32-byte seed.</param>
+    /// <param name="options">The implementations to use for a post-quantum algorithm.</param>
+    /// <returns>A new <see cref="KeyPair"/> object.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if the random number generator or the options are null.</exception>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
+    public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm, RandomNumberGenerator rng, NKeysOptions options)
+    {
+        if (rng == null)
+            throw new ArgumentNullException(nameof(rng));
+
+        CheckOptions(options);
+
+        return CreatePairCore(prefix, algorithm, rng, options);
     }
 
     /// <summary>
@@ -650,6 +646,56 @@ public sealed class KeyPair : IDisposable
             throw new ArgumentNullException(nameof(options));
         if (options.MLDsaProvider == null || options.MLKemProvider == null || options.AesGcmProvider == null || options.Sha3Provider == null)
             throw new ArgumentException("A provider is not set", nameof(options));
+    }
+
+    private static KeyPair CreatePairCore(PrefixByte prefix, NKeysAlgorithm algorithm, RandomNumberGenerator rng, NKeysOptions options)
+    {
+        switch (algorithm)
+        {
+        case NKeysAlgorithm.Ed25519 when prefix != PrefixByte.Curve:
+        case NKeysAlgorithm.X25519 when prefix == PrefixByte.Curve:
+            return CreateClassicalPair(prefix, rng);
+        case NKeysAlgorithm.MLDsa44:
+        case NKeysAlgorithm.MLDsa65:
+        case NKeysAlgorithm.MLDsa87:
+        case NKeysAlgorithm.XWingMLDsa44:
+            var seed = new byte[PqStrKey.SeedLength];
+            try
+            {
+                rng.GetBytes(seed);
+                return FromPostQuantumSeed(prefix, algorithm, seed, options);
+            }
+            catch
+            {
+                CryptoBytes.Wipe(seed);
+                throw;
+            }
+
+        default:
+            throw new NKeysException("Invalid prefix for the algorithm");
+        }
+    }
+
+    // An Ed25519 key, or an X25519 key for the curve prefix, from 32 bytes of the generator.
+    private static KeyPair CreateClassicalPair(PrefixByte prefix, RandomNumberGenerator rng)
+    {
+        if (!IsValidPublicPrefixByte((byte)prefix))
+            throw new NKeysException("Invalid prefix");
+
+        var seed = new byte[32];
+        rng.GetBytes(seed);
+        var sk = Ed25519.ExpandedPrivateKeyFromSeed(seed);
+        byte[] pk;
+        if (prefix == PrefixByte.Curve)
+        {
+            pk = Curve25519.ScalarMultiplication(seed, Curve25519.Basepoint);
+        }
+        else
+        {
+            pk = Ed25519.PublicKeyFromSeed(seed);
+        }
+
+        return new KeyPair(prefix, seed, sk, pk);
     }
 
     private static KeyPair FromPostQuantumSeed(PrefixByte prefix, NKeysAlgorithm algorithm, byte[] seed, NKeysOptions options)

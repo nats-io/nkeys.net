@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using NATS.NKeys.Benchmarks;
 using Xunit;
 
 namespace NATS.NKeys.Tests;
@@ -47,7 +48,7 @@ public class PqKeyPairTest
     [Fact]
     public void Outer_whitespace_is_ignored()
     {
-        using var ed = KeyPair.CreatePair(PrefixByte.User);
+        using var ed = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
         using var fromSeed = KeyPair.FromSeed((" " + ed.GetSeed() + "\r\n").AsSpan());
         using var fromPublicKey = KeyPair.FromPublicKey((ed.GetPublicKey() + "\n").AsSpan());
         Assert.Equal(ed.GetPublicKey(), fromSeed.GetPublicKey());
@@ -271,6 +272,97 @@ public class PqKeyPairTest
         using var curve = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         Assert.Equal(NKeysAlgorithm.X25519, curve.Algorithm);
         Assert.StartsWith("X", curve.GetPublicKey());
+    }
+
+    [Theory]
+    [InlineData(PrefixByte.User, NKeysAlgorithm.Ed25519)]
+    [InlineData(PrefixByte.Account, NKeysAlgorithm.Ed25519)]
+    [InlineData(PrefixByte.Operator, NKeysAlgorithm.Ed25519)]
+    [InlineData(PrefixByte.Cluster, NKeysAlgorithm.Ed25519)]
+    [InlineData(PrefixByte.Server, NKeysAlgorithm.Ed25519)]
+    [InlineData(PrefixByte.Curve, NKeysAlgorithm.X25519)]
+    public void Create_pair_without_an_algorithm_still_creates_classical_keys(PrefixByte prefix, NKeysAlgorithm algorithm)
+    {
+        // The overloads without an algorithm are obsolete and stay for existing callers.
+#pragma warning disable CS0618
+        using var plain = KeyPair.CreatePair(prefix);
+        using var withRng = KeyPair.CreatePair(prefix, new FixedRng());
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair((PrefixByte)1));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair((PrefixByte)1, new FixedRng()));
+#pragma warning restore CS0618
+
+        Assert.Equal(algorithm, plain.Algorithm);
+        Assert.Equal(prefix, plain.Prefix);
+        Assert.Equal(56, plain.GetPublicKey().Length);
+        Assert.Equal(algorithm, withRng.Algorithm);
+
+        // The same generator gives the same key through the overload that names the algorithm.
+        using var named = KeyPair.CreatePair(prefix, algorithm, new FixedRng());
+        Assert.Equal(named.GetSeed(), withRng.GetSeed());
+        Assert.Equal(named.GetPublicKey(), withRng.GetPublicKey());
+    }
+
+    [Fact]
+    public void Create_pair_overloads_without_an_algorithm_are_obsolete_warnings()
+    {
+        var overloads = typeof(KeyPair).GetMethods().Where(m => m.Name == nameof(KeyPair.CreatePair)).ToList();
+        Assert.Equal(6, overloads.Count);
+        foreach (var method in overloads)
+        {
+            var obsolete = (ObsoleteAttribute?)Attribute.GetCustomAttribute(method, typeof(ObsoleteAttribute));
+            var parameters = method.GetParameters().Select(p => p.ParameterType).ToList();
+            if (parameters.Contains(typeof(NKeysAlgorithm)))
+            {
+                Assert.Null(obsolete);
+                continue;
+            }
+
+            Assert.NotNull(obsolete);
+            Assert.False(obsolete!.IsError);
+
+            // The message names the overload to use: the same parameters with the algorithm after the prefix.
+            var named = "CreatePair(" + string.Join(", ", new[] { "PrefixByte", "NKeysAlgorithm" }.Concat(parameters.Skip(1).Select(p => p.Name))) + ")";
+            Assert.Contains(named, obsolete.Message);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Create_pair_takes_the_seed_from_the_generator(string providerName)
+    {
+        var options = new NKeysOptions { MLDsaProvider = Provider(providerName) };
+        var expected = new byte[32];
+        new FixedRng().GetBytes(expected);
+
+        foreach (var algorithm in new[] { NKeysAlgorithm.MLDsa44, NKeysAlgorithm.MLDsa65, NKeysAlgorithm.MLDsa87 })
+        {
+            using var kp = KeyPair.CreatePair(PrefixByte.Account, algorithm, new FixedRng(), options);
+            Assert.Equal(algorithm, kp.Algorithm);
+            Assert.Equal(PrefixByte.Account, kp.Prefix);
+            Assert.Equal(expected, Internal.PqStrKey.DecodeSeed(kp.GetSeed().AsSpan(), out _, out _));
+
+            using var again = KeyPair.CreatePair(PrefixByte.Account, algorithm, new FixedRng(), options);
+            Assert.Equal(kp.GetPublicKey(), again.GetPublicKey());
+
+            using var other = KeyPair.CreatePair(PrefixByte.Account, algorithm, new FixedRng(7), options);
+            Assert.NotEqual(kp.GetSeed(), other.GetSeed());
+        }
+
+        // The role and the algorithm must agree here as well.
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.MLDsa44, new FixedRng(), options));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.X25519, new FixedRng(), options));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.Ed25519, new FixedRng(), options));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Unknown, new FixedRng(), options));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair((PrefixByte)1, NKeysAlgorithm.Ed25519, new FixedRng(), options));
+    }
+
+    [Fact]
+    public void Create_pair_with_a_generator_checks_its_arguments()
+    {
+        Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519, (System.Security.Cryptography.RandomNumberGenerator)null!));
+        Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519, null!, NKeysOptions.Default));
+        Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519, new FixedRng(), null!));
+        Assert.Throws<ArgumentException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519, new FixedRng(), new NKeysOptions { MLDsaProvider = null! }));
     }
 
     // A signature from one provider must verify under every provider, and only as issued.

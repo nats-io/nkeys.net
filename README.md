@@ -14,11 +14,14 @@ dotnet add package NATS.NKeys
 
 ## Usage
 
-Create a new key pair:
+Create a new key pair. `CreatePair` takes the role and the algorithm:
+`NKeysAlgorithm.Ed25519` for signing keys, `NKeysAlgorithm.X25519` for
+`PrefixByte.Curve`, or one of the post-quantum algorithms below. The overloads
+without an algorithm are obsolete; they create Ed25519 and X25519 keys as before.
 
 ```csharp
-// Create a new key pair for a user
-KeyPair keyPair = KeyPair.CreatePair(PrefixByte.User);
+// Create a new Ed25519 key pair for a user
+KeyPair keyPair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
 
 // Get the seed
 // Output example (your seed will be different):

@@ -39,7 +39,7 @@ void Create_key_pair(PrefixByte prefix, char initial)
 {
     Console.Write($"Create_key_pair ({prefix}, {initial}) ");
 
-    var pair = KeyPair.CreatePair(prefix);
+    var pair = KeyPair.CreatePair(prefix, NKeysAlgorithm.Ed25519);
     Assert.NotNull(pair);
     Assert.NotEmpty(pair.GetSeed());
     Assert.NotEmpty(pair.GetPublicKey());
@@ -60,7 +60,7 @@ void Create_seed_for_prefix(PrefixByte prefix, char initial)
 {
     Console.Write($"Create_seed_for_prefix ({prefix}, {initial}) ");
 
-    var kp = KeyPair.CreatePair(prefix);
+    var kp = KeyPair.CreatePair(prefix, NKeysAlgorithm.Ed25519);
     Assert.NotEmpty(kp.GetSeed());
     Assert.False(kp.GetSeed().EndsWith("=", StringComparison.Ordinal));
     Assert.Equal(initial, kp.GetPublicKey()[0]);
@@ -75,7 +75,7 @@ void Api()
     // Create a key pair
     {
         // Create a new key pair for a user
-        var keyPair = KeyPair.CreatePair(PrefixByte.User);
+        var keyPair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
 
         // Get the seed
         // Output example (your seed will be different):

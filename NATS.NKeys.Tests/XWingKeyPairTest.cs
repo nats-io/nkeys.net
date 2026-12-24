@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using NATS.NKeys.Benchmarks;
 using Xunit;
 
 namespace NATS.NKeys.Tests;
@@ -139,7 +140,7 @@ public class XWingKeyPairTest
         }
 
         // The recipient must be a full X-Wing public key.
-        using var classical = KeyPair.CreatePair(PrefixByte.Curve);
+        using var classical = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         using var user = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, new NKeysOptions { MLDsaProvider = mldsa });
         Assert.Throws<NKeysException>(() => sender.Seal(new byte[1], classical.GetPublicKey()));
         Assert.Throws<NKeysException>(() => sender.Seal(new byte[1], user.GetPublicKey()));
@@ -193,6 +194,30 @@ public class XWingKeyPairTest
         disposed.Dispose();
         Assert.Throws<ObjectDisposedException>(() => disposed.Seal(data, publicKey));
         Assert.Throws<ObjectDisposedException>(() => disposed.Open(message, publicKey));
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Create_pair_takes_the_seed_from_the_generator(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        var options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes };
+        var expected = new byte[32];
+        new FixedRng().GetBytes(expected);
+
+        using var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new FixedRng(), options);
+        Assert.Equal(NKeysAlgorithm.XWingMLDsa44, kp.Algorithm);
+        Assert.Equal(expected, Internal.PqStrKey.DecodeSeed(kp.GetSeed().AsSpan(), out _, out _));
+
+        using var again = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new FixedRng(), options);
+        Assert.Equal(kp.GetPublicKey(), again.GetPublicKey());
+
+        // The X25519 key of the same generator has the same seed bytes under the classical header.
+        using var classical = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519, new FixedRng(), options);
+        Assert.Equal(NKeysAlgorithm.X25519, classical.Algorithm);
+        Assert.Equal(ClassicalCurveSeed(ToHex(expected)), classical.GetSeed());
+
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.XWingMLDsa44, new FixedRng(), options));
     }
 
     // The string helpers, FromPublicKey and Seal give the same answer for an X-Wing public key,
@@ -355,7 +380,7 @@ public class XWingKeyPairTest
     public void Options_must_be_set()
     {
         Assert.True(DefaultSha3.Instance.IsSupported);
-        Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, null!));
+        Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, (NKeysOptions)null!));
         Assert.Throws<ArgumentException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, new NKeysOptions { MLDsaProvider = null! }));
         Assert.Throws<ArgumentException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { Sha3Provider = null! }));
     }
