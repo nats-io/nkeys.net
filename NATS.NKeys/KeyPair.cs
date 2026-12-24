@@ -25,6 +25,14 @@ public sealed class KeyPair : IDisposable
     private static readonly byte[] XKeyVersionV1Bytes = Encoding.ASCII.GetBytes(XKeyVersionV1);
     private static readonly int Vlen = XKeyVersionV1.Length;
     private static readonly char[] LineBreaks = ['\r', '\n'];
+
+    // The box key of an all-zero X25519 agreement: HSalsa20 of a zero key and a zero nonce.
+    private static readonly byte[] ZeroAgreementBoxKey =
+    [
+        0x35, 0x1f, 0x86, 0xfa, 0xa3, 0xb9, 0x88, 0x46, 0x8a, 0x85, 0x01, 0x22, 0xb6, 0x5b, 0x0a, 0xce,
+        0xce, 0x9c, 0x48, 0x26, 0x80, 0x6a, 0xee, 0xe6, 0x3d, 0xe9, 0xc0, 0xda, 0x2b, 0xd7, 0xf9, 0x1e,
+    ];
+
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly PrefixByte _type;
@@ -603,26 +611,32 @@ public sealed class KeyPair : IDisposable
             return _xwing.Seal(data, receiver);
 
         var rpub = DecodePubCurveKey(receiver);
-        CheckAgreement(rpub);
-
-        var nonce = new byte[CurveNonceLen];
-        using (var rng = RandomNumberGenerator.Create())
+        var key = BoxKey(rpub);
+        try
         {
-            rng.GetBytes(nonce);
+            var nonce = new byte[CurveNonceLen];
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(nonce);
+            }
+
+            var @out = new byte[Vlen + CurveNonceLen];
+
+            Array.Copy(XKeyVersionV1Bytes, 0, @out, 0, Vlen);
+            Array.Copy(nonce, 0, @out, Vlen, CurveNonceLen);
+
+            var box = TweetNaCl.CryptoBoxAfternm(data, nonce, key);
+
+            var ret = new byte[@out.Length + box.Length];
+            Array.Copy(@out, 0, ret, 0, @out.Length);
+            Array.Copy(box, 0, ret, @out.Length, box.Length);
+
+            return ret;
         }
-
-        var @out = new byte[Vlen + CurveNonceLen];
-
-        Array.Copy(XKeyVersionV1Bytes, 0, @out, 0, Vlen);
-        Array.Copy(nonce, 0, @out, Vlen, CurveNonceLen);
-
-        var box = TweetNaCl.CryptoBox(data, nonce, rpub, _seed);
-
-        var ret = new byte[@out.Length + box.Length];
-        Array.Copy(@out, 0, ret, 0, @out.Length);
-        Array.Copy(box, 0, ret, @out.Length, box.Length);
-
-        return ret;
+        finally
+        {
+            CryptoBytes.Wipe(key);
+        }
     }
 
     /// <summary>
@@ -670,15 +684,18 @@ public sealed class KeyPair : IDisposable
 
         Array.Copy(input, Vlen, nonce, 0, CurveNonceLen);
         var spub = DecodePubCurveKey(sender);
-        CheckAgreement(spub);
-
+        var key = BoxKey(spub);
         try
         {
-            return TweetNaCl.CryptoBoxOpen(input.AsSpan().Slice(Vlen + CurveNonceLen).ToArray(), nonce, spub, _seed)!;
+            return TweetNaCl.CryptoBoxOpenAfternm(input.AsSpan().Slice(Vlen + CurveNonceLen).ToArray(), nonce, key)!;
         }
         catch (TweetNaCl.NKeyNaclException ex)
         {
             throw new NKeysException("Decryption failed", ex);
+        }
+        finally
+        {
+            CryptoBytes.Wipe(key);
         }
     }
 
@@ -1088,24 +1105,17 @@ public sealed class KeyPair : IDisposable
             throw new ObjectDisposedException(nameof(KeyPair));
     }
 
-    // Go nkeys refuses a peer key whose X25519 agreement with this key is all zero, which is what
-    // a low-order point gives: the box key would then depend on neither private key.
-    private void CheckAgreement(byte[] peer)
+    // The key of the box between this key and a peer, which the caller clears. Go nkeys refuses a
+    // peer key whose X25519 agreement with this key is all zero, which is what a low-order point
+    // gives: the box key would then depend on neither private key. The agreement is computed once,
+    // for the box key, and an all-zero one is recognised by the box key it always gives.
+    private byte[] BoxKey(byte[] peer)
     {
-        byte[]? agreed = null;
-        try
-        {
-            // Throws on an all-zero result.
-            agreed = Curve25519.ScalarMultiplication(_seed, peer);
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
+        var key = TweetNaCl.CryptoBoxBeforenm(peer, _seed);
+        if (CryptoBytes.ConstantTimeEquals(key, ZeroAgreementBoxKey))
             throw new NKeysException("Not a valid curve key");
-        }
-        finally
-        {
-            Kdf.Zero(agreed);
-        }
+
+        return key;
     }
 
     private bool VerifyMLDsa(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context)

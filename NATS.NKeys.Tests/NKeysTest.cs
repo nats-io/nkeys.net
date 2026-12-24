@@ -441,12 +441,18 @@ public class NKeysTest(ITestOutputHelper output)
     }
 
     // The encodings TestCurveRejectsLowOrderX25519Keys uses in Go nkeys v1.0.0-0: u = 0, u = 1, a point
-    // of order 8 and u = p - 1. Each gives an all-zero agreement with any private key.
+    // of order 8 and u = p - 1. Each gives an all-zero agreement with any private key. So do the
+    // other point of order 8, u = p and u = p + 1, which are 0 and 1 again, and u = 0 with the
+    // unused top bit set.
     [Theory]
     [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
     [InlineData("0100000000000000000000000000000000000000000000000000000000000000")]
     [InlineData("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")]
     [InlineData("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157")]
+    [InlineData("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000080")]
     public void Seal_and_Open_refuse_a_low_order_peer_key(string hex)
     {
         using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
