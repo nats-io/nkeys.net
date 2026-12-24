@@ -471,15 +471,19 @@ public sealed class KeyPair : IDisposable
     /// <param name="signature">The memory to store the signature.</param>
     /// <exception cref="NKeysException">
     /// Thrown for a curve key, for a key pair loaded from a public key, for an ML-DSA key if the signature memory
-    /// is not <see cref="SignatureSize"/> bytes or the provider fails, and for an Ed25519 key if the message or
-    /// signature memory is not backed by an array.
+    /// is not <see cref="SignatureSize"/> bytes or the provider throws <see cref="CryptographicException"/> or
+    /// <see cref="ArgumentException"/>, which is then the inner exception, and for an Ed25519 key if the message
+    /// or signature memory is not backed by an array.
     /// </exception>
-    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature memory is too short; see the remarks.</exception>
+    /// <exception cref="ArgumentException">May be thrown for an Ed25519 key if the array behind the signature memory is too short; see the remarks.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown by an ML-DSA provider that has no implementation on this platform. It is not wrapped.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     /// <remarks>
     /// The signature memory must be <see cref="SignatureSize"/> bytes. An ML-DSA key refuses any other length.
-    /// An Ed25519 key does not check the length itself: pass exactly 64 bytes. Too short an array fails with
-    /// <see cref="ArgumentException"/> or <see cref="IndexOutOfRangeException"/>. ML-DSA keys sign with an empty context.
+    /// An Ed25519 key does not check the length of the memory: pass exactly 64 bytes. Only the array behind
+    /// the memory is checked: if 64 bytes from the start of the memory do not fit in it, the call fails with
+    /// <see cref="ArgumentException"/> or <see cref="IndexOutOfRangeException"/>. A slice shorter than 64 bytes
+    /// of a longer array is not detected, and the bytes after it are written. ML-DSA keys sign with an empty context.
     /// </remarks>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature)
     {
@@ -517,10 +521,12 @@ public sealed class KeyPair : IDisposable
     /// otherwise, <c>false</c>.
     /// </returns>
     /// <exception cref="NKeysException">
-    /// Thrown for a curve key, if the ML-DSA provider fails, and for an Ed25519 key if the message or signature
-    /// memory is not backed by an array.
+    /// Thrown for a curve key, if the ML-DSA provider throws <see cref="CryptographicException"/> or
+    /// <see cref="ArgumentException"/>, which is then the inner exception, and for an Ed25519 key if the message
+    /// or signature memory is not backed by an array.
     /// </exception>
     /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature is not 64 bytes.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown by an ML-DSA provider that has no implementation on this platform. It is not wrapped.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     /// <remarks>
     /// An ML-DSA key returns <c>false</c> for a signature of the wrong length.
@@ -555,7 +561,8 @@ public sealed class KeyPair : IDisposable
     /// Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no
     /// contexts, and in the cases <see cref="Sign(ReadOnlyMemory{byte}, Memory{byte})"/> lists.
     /// </exception>
-    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature memory is too short, as for <see cref="Sign(ReadOnlyMemory{byte}, Memory{byte})"/>.</exception>
+    /// <exception cref="ArgumentException">May be thrown for an Ed25519 key, as for <see cref="Sign(ReadOnlyMemory{byte}, Memory{byte})"/>.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown by an ML-DSA provider that has no implementation on this platform. It is not wrapped.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature, string context)
     {
@@ -587,6 +594,7 @@ public sealed class KeyPair : IDisposable
     /// contexts, and in the cases <see cref="Verify(ReadOnlyMemory{byte}, ReadOnlyMemory{byte})"/> lists.
     /// </exception>
     /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature is not 64 bytes.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown by an ML-DSA provider that has no implementation on this platform. It is not wrapped.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature, string context)
     {
@@ -609,8 +617,15 @@ public sealed class KeyPair : IDisposable
     /// <param name="receiver">The public key of the receiver to encrypt the data for. CR and LF in an X25519 key are ignored.</param>
     /// <returns>A byte array containing the sealed encrypted message including necessary metadata.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the data or receiver is null.</exception>
-    /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, or if the receiver's public key is invalid.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown for an X-Wing key where the AES-GCM or SHA-3 provider has no implementation on this platform.</exception>
+    /// <exception cref="NKeysException">
+    /// Thrown if this is not a curve key or has no private key, if the receiver's public key is invalid, or for an
+    /// X-Wing key if a provider throws <see cref="CryptographicException"/> or <see cref="ArgumentException"/>,
+    /// which is then the inner exception.
+    /// </exception>
+    /// <exception cref="PlatformNotSupportedException">
+    /// Thrown for an X-Wing key where a provider the key needs (ML-KEM, ML-DSA, AES-GCM or SHA-3) has no
+    /// implementation on this platform. One thrown by a provider is not wrapped.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public byte[] Seal(byte[] data, string receiver)
     {
@@ -669,8 +684,15 @@ public sealed class KeyPair : IDisposable
     /// <param name="sender">The sender's public key used for encryption. CR and LF in an X25519 key are ignored.</param>
     /// <returns>The decrypted byte array of the original data.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the input or sender is null.</exception>
-    /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, if the input data or the sender's public key is invalid, or if decryption fails.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown for an X-Wing key where the AES-GCM or SHA-3 provider has no implementation on this platform.</exception>
+    /// <exception cref="NKeysException">
+    /// Thrown if this is not a curve key or has no private key, if the input data or the sender's public key is
+    /// invalid, if decryption fails, or for an X-Wing key if a provider throws <see cref="CryptographicException"/>
+    /// or <see cref="ArgumentException"/>, which is then the inner exception.
+    /// </exception>
+    /// <exception cref="PlatformNotSupportedException">
+    /// Thrown for an X-Wing key where a provider the key needs (ML-KEM, ML-DSA, AES-GCM or SHA-3) has no
+    /// implementation on this platform. One thrown by a provider is not wrapped.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public byte[] Open(byte[] input, string sender)
     {
