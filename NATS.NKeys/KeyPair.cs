@@ -230,15 +230,23 @@ public sealed class KeyPair : IDisposable
             }
         }
 
-        Span<byte> buffer = stackalloc byte[64];
-        var len = Decode(encodedSeed, buffer);
-        DecodeSeed(buffer.Slice(0, len), out var seedSpan, out var type);
-
         var seed = new ArraySegment<byte>(new byte[32]);
         var pk = new ArraySegment<byte>(new byte[32]);
         var sk = new ArraySegment<byte>(new byte[64]);
+        PrefixByte type;
 
-        seedSpan.CopyTo(seed.Array);
+        Span<byte> buffer = stackalloc byte[64];
+        try
+        {
+            var len = Decode(encodedSeed, buffer);
+            DecodeSeed(buffer.Slice(0, len), out var seedSpan, out type);
+            seedSpan.CopyTo(seed.Array);
+        }
+        finally
+        {
+            // The decoded seed, whether or not it was accepted.
+            Kdf.Zero(buffer);
+        }
 
         if (type == PrefixByte.Curve)
         {

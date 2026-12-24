@@ -24,10 +24,17 @@ internal static class XWing
     public static void Expand(ISha3Provider sha3, ReadOnlySpan<byte> seed, out byte[] mlkemSeed, out byte[] x25519Secret)
     {
         Span<byte> expanded = stackalloc byte[MLKemSeedSize + X25519Size];
-        sha3.Shake256(seed, expanded);
-        mlkemSeed = expanded.Slice(0, MLKemSeedSize).ToArray();
-        x25519Secret = expanded.Slice(MLKemSeedSize).ToArray();
-        Kdf.Zero(expanded);
+        try
+        {
+            sha3.Shake256(seed, expanded);
+            mlkemSeed = expanded.Slice(0, MLKemSeedSize).ToArray();
+            x25519Secret = expanded.Slice(MLKemSeedSize).ToArray();
+        }
+        finally
+        {
+            // Also when the provider throws part way through.
+            Kdf.Zero(expanded);
+        }
     }
 
     public static byte[] X25519PublicKey(byte[] x25519Secret) => Curve25519.ScalarMultiplication(x25519Secret, Curve25519.Basepoint);
@@ -108,7 +115,13 @@ internal static class XWing
         x25519Share.CopyTo(input.Slice(64));
         x25519Public.CopyTo(input.Slice(96));
         Label.CopyTo(input.Slice(128));
-        sha3.Sha3256(input, sharedSecret);
-        Kdf.Zero(input);
+        try
+        {
+            sha3.Sha3256(input, sharedSecret);
+        }
+        finally
+        {
+            Kdf.Zero(input);
+        }
     }
 }

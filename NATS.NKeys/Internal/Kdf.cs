@@ -66,8 +66,20 @@ internal static class Kdf
 #if NET8_0_OR_GREATER
         SHA256.HashData(data, digest);
 #else
-        using var sha = SHA256.Create();
-        sha.ComputeHash(data.ToArray()).CopyTo(digest);
+        // The data may be a plaintext, and both arrays are copies nothing else clears.
+        var copy = data.ToArray();
+        byte[]? hash = null;
+        try
+        {
+            using var sha = SHA256.Create();
+            hash = sha.ComputeHash(copy);
+            hash.CopyTo(digest);
+        }
+        finally
+        {
+            Zero(copy);
+            Zero(hash);
+        }
 #endif
     }
 

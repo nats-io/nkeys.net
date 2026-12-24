@@ -304,6 +304,37 @@ public class XWingKeyPairTest
 #endif
     }
 
+    // A provider that fails must not leave a key or a later call in a bad state.
+    [Fact]
+    public void Sha3_provider_failure_is_reported_and_leaves_keys_usable()
+    {
+        var sha3 = new FailingSha3();
+        var options = new NKeysOptions
+        {
+            MLDsaProvider = BouncyCastleMLDsa.Hedged,
+            MLKemProvider = BouncyCastleMLKem.Instance,
+            AesGcmProvider = new BouncyCastleAesGcm(),
+            Sha3Provider = sha3,
+        };
+
+        sha3.FailShake = true;
+        Assert.Throws<InvalidOperationException>(() => KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options));
+        sha3.FailShake = false;
+
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        using var recipient = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, recipient.GetPublicKey());
+
+        sha3.FailDigest = true;
+        Assert.Throws<InvalidOperationException>(() => sender.Seal(message, recipient.GetPublicKey()));
+        Assert.Throws<InvalidOperationException>(() => recipient.Open(encrypted, sender.GetPublicKey()));
+        sha3.FailDigest = false;
+
+        Assert.Equal(message, recipient.Open(encrypted, sender.GetPublicKey()));
+        Assert.Equal(message, recipient.Open(sender.Seal(message, recipient.GetPublicKey()), sender.GetPublicKey()));
+    }
+
     private static KeyPair FromRawSeed(string hex, IMLDsaProvider mldsa, IMLKemProvider mlkem, IAesGcmProvider aes)
     {
         var seed = Internal.PqStrKey.EncodeSeed(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, FromHex(hex));
@@ -352,5 +383,30 @@ public class XWingKeyPairTest
     {
         using var doc = JsonDocument.Parse(File.ReadAllText("nkeys_pq_vectors.json"));
         return doc.RootElement.Clone();
+    }
+
+    private sealed class FailingSha3 : ISha3Provider
+    {
+        private readonly BouncyCastleSha3 _inner = new();
+
+        public bool IsSupported => true;
+
+        public bool FailShake { get; set; }
+
+        public bool FailDigest { get; set; }
+
+        public void Shake256(ReadOnlySpan<byte> input, Span<byte> output)
+        {
+            if (FailShake)
+                throw new InvalidOperationException("shake");
+            _inner.Shake256(input, output);
+        }
+
+        public void Sha3256(ReadOnlySpan<byte> input, Span<byte> digest)
+        {
+            if (FailDigest)
+                throw new InvalidOperationException("digest");
+            _inner.Sha3256(input, digest);
+        }
     }
 }
