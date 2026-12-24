@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using NaCl;
 using NATS.NKeys.Internal;
 using NATS.NKeys.NaCl;
@@ -42,7 +43,7 @@ public sealed class KeyPair : IDisposable
     private readonly NKeysAlgorithm _algorithm;
     private readonly IMLDsaKey? _mldsa;
     private readonly XWingKey? _xwing;
-    private volatile bool _disposed;
+    private int _disposed;
 
     private KeyPair(PrefixByte type, byte[] seed, byte[] sk, byte[] pk)
     {
@@ -712,7 +713,10 @@ public sealed class KeyPair : IDisposable
     /// </remarks>
     public void Dispose()
     {
-        _disposed = true;
+        // Only the first call clears the key and reaches the provider keys.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
         CryptoBytes.Wipe(_seed);
         CryptoBytes.Wipe(_sk);
         CryptoBytes.Wipe(_pk);
@@ -1122,7 +1126,7 @@ public sealed class KeyPair : IDisposable
 
     private void ThrowIfDisposed()
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
             throw new ObjectDisposedException(nameof(KeyPair));
     }
 

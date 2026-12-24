@@ -450,6 +450,56 @@ public class XWingKeyPairTest
     }
 
     [Fact]
+    public void Dispose_releases_provider_keys_once()
+    {
+        var mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance);
+        var mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged);
+        var options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        var publicKey = kp.GetPublicKey();
+        kp.Dispose();
+        kp.Dispose();
+        kp.Dispose();
+        Assert.Equal(1, mlkem.DisposeCalls);
+        Assert.Equal(1, mldsa.DisposeCalls);
+
+        // A key pair loaded from a public key holds provider keys too.
+        mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance);
+        mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged);
+        options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        kp = KeyPair.FromPublicKey(publicKey.AsSpan(), options);
+        kp.Dispose();
+        kp.Dispose();
+        Assert.Equal(1, mlkem.DisposeCalls);
+        Assert.Equal(1, mldsa.DisposeCalls);
+
+        // A first call that threw is still the only one that reaches the provider keys.
+        var failure = new InvalidOperationException("dispose");
+        mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance) { DisposeError = failure };
+        mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged) { DisposeError = failure };
+        options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => kp.Dispose()));
+        kp.Dispose();
+        Assert.Equal(1, mlkem.DisposeCalls);
+        Assert.Equal(1, mldsa.DisposeCalls);
+        Assert.Throws<ObjectDisposedException>(() => kp.GetPublicKey());
+
+        // The same for an ML-DSA key.
+        mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged);
+        kp = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, new NKeysOptions { MLDsaProvider = mldsa });
+        kp.Dispose();
+        kp.Dispose();
+        Assert.Equal(1, mldsa.DisposeCalls);
+
+        mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged) { DisposeError = failure };
+        kp = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, new NKeysOptions { MLDsaProvider = mldsa });
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => kp.Dispose()));
+        kp.Dispose();
+        Assert.Equal(1, mldsa.DisposeCalls);
+    }
+
+    [Fact]
     public void Managed_keccak_matches_known_answers()
     {
         var digest = new byte[32];
