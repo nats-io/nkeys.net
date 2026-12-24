@@ -216,8 +216,8 @@ public sealed class KeyPair : IDisposable
     /// </summary>
     /// <param name="publicKey">The public key to create the <see cref="KeyPair"/> object from.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
-    /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the platform has no ML-DSA.</exception>
+    /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey, or if a provider refuses it.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the platform has no implementation of an algorithm the key needs.</exception>
     public static KeyPair FromPublicKey(ReadOnlySpan<char> publicKey) => FromPublicKey(publicKey, NKeysOptions.Default);
 
     /// <summary>
@@ -255,7 +255,7 @@ public sealed class KeyPair : IDisposable
     /// <param name="encodedSeed">The seed encoded as a ReadOnlySpan of characters.</param>
     /// <returns>A new <see cref="KeyPair"/> object representing the generated key pair.</returns>
     /// <exception cref="NKeysException">Thrown if the encoded seed is not valid or the key pair cannot be created.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum seed where the platform has no ML-DSA.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the platform has no implementation of an algorithm the key needs.</exception>
     public static KeyPair FromSeed(ReadOnlySpan<char> encodedSeed) => FromSeed(encodedSeed, NKeysOptions.Default);
 
     /// <summary>
@@ -359,8 +359,8 @@ public sealed class KeyPair : IDisposable
     /// <param name="prefix">The prefix byte to use for the key pair.</param>
     /// <param name="algorithm">The algorithm: Ed25519 or ML-DSA for signing prefixes, X25519 or X-Wing for <see cref="PrefixByte.Curve"/>.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
-    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown for ML-DSA where the platform has none.</exception>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm, or if a provider fails to create the key.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the platform has no implementation of an algorithm the key needs.</exception>
     public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm) => CreatePair(prefix, algorithm, NKeysOptions.Default);
 
     /// <summary>
@@ -390,8 +390,8 @@ public sealed class KeyPair : IDisposable
     /// <param name="rng">The random number generator used to generate the 32-byte seed.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
     /// <exception cref="ArgumentNullException">Thrown if the random number generator is null.</exception>
-    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
-    /// <exception cref="PlatformNotSupportedException">Thrown for ML-DSA where the platform has none.</exception>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm, or if a provider fails to create the key.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the platform has no implementation of an algorithm the key needs.</exception>
     public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm, RandomNumberGenerator rng) => CreatePair(prefix, algorithm, rng, NKeysOptions.Default);
 
     /// <summary>
@@ -469,10 +469,17 @@ public sealed class KeyPair : IDisposable
     /// </summary>
     /// <param name="message">The message to be signed.</param>
     /// <param name="signature">The memory to store the signature.</param>
-    /// <exception cref="NKeysException">Thrown if the private key is not valid or there is an error during the signing process.</exception>
+    /// <exception cref="NKeysException">
+    /// Thrown for a curve key, for a key pair loaded from a public key, for an ML-DSA key if the signature memory
+    /// is not <see cref="SignatureSize"/> bytes or the provider fails, and for an Ed25519 key if the message or
+    /// signature memory is not backed by an array.
+    /// </exception>
+    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature memory is too short; see the remarks.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     /// <remarks>
-    /// The signature memory must be <see cref="SignatureSize"/> bytes. ML-DSA keys sign with an empty context.
+    /// The signature memory must be <see cref="SignatureSize"/> bytes. An ML-DSA key refuses any other length.
+    /// An Ed25519 key does not check the length itself: pass exactly 64 bytes. Too short an array fails with
+    /// <see cref="ArgumentException"/> or <see cref="IndexOutOfRangeException"/>. ML-DSA keys sign with an empty context.
     /// </remarks>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature)
     {
@@ -509,8 +516,15 @@ public sealed class KeyPair : IDisposable
     /// <c>true</c> if the message is authentic and the signature is valid;
     /// otherwise, <c>false</c>.
     /// </returns>
-    /// <exception cref="NKeysException">Thrown for a curve key, or if the ML-DSA provider fails.</exception>
+    /// <exception cref="NKeysException">
+    /// Thrown for a curve key, if the ML-DSA provider fails, and for an Ed25519 key if the message or signature
+    /// memory is not backed by an array.
+    /// </exception>
+    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature is not 64 bytes.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
+    /// <remarks>
+    /// An ML-DSA key returns <c>false</c> for a signature of the wrong length.
+    /// </remarks>
     public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature)
     {
         ThrowIfDisposed();
@@ -537,7 +551,11 @@ public sealed class KeyPair : IDisposable
     /// <param name="signature">The memory to store the signature, <see cref="SignatureSize"/> bytes.</param>
     /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as signing without one.</param>
     /// <exception cref="ArgumentNullException">Thrown if the context is null.</exception>
-    /// <exception cref="NKeysException">Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no contexts.</exception>
+    /// <exception cref="NKeysException">
+    /// Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no
+    /// contexts, and in the cases <see cref="Sign(ReadOnlyMemory{byte}, Memory{byte})"/> lists.
+    /// </exception>
+    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature memory is too short, as for <see cref="Sign(ReadOnlyMemory{byte}, Memory{byte})"/>.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature, string context)
     {
@@ -564,7 +582,11 @@ public sealed class KeyPair : IDisposable
     /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as verifying without one.</param>
     /// <returns><c>true</c> if the signature is valid under the context; otherwise, <c>false</c>.</returns>
     /// <exception cref="ArgumentNullException">Thrown if the context is null.</exception>
-    /// <exception cref="NKeysException">Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no contexts.</exception>
+    /// <exception cref="NKeysException">
+    /// Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no
+    /// contexts, and in the cases <see cref="Verify(ReadOnlyMemory{byte}, ReadOnlyMemory{byte})"/> lists.
+    /// </exception>
+    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature is not 64 bytes.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature, string context)
     {
@@ -709,7 +731,10 @@ public sealed class KeyPair : IDisposable
     /// secret key, and public key. Afterwards <see cref="GetSeed"/>, <see cref="GetPublicKey"/>,
     /// <see cref="GetId"/>, <c>Sign</c>, <c>Verify</c>, <see cref="Seal"/> and <see cref="Open"/> throw
     /// <see cref="ObjectDisposedException"/>. <see cref="Prefix"/>, <see cref="Algorithm"/> and
-    /// <see cref="SignatureSize"/> hold no key material and still answer.
+    /// <see cref="SignatureSize"/> hold no key material and still answer. This differs from Go nkeys,
+    /// where the algorithm is unknown after <c>Wipe</c>. Only the first call to Dispose has an effect.
+    /// Dispose is not synchronised with the other members: do not call it while another thread is
+    /// using the key pair.
     /// </remarks>
     public void Dispose()
     {

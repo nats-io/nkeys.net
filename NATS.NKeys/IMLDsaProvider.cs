@@ -8,9 +8,9 @@ namespace NATS.NKeys;
 /// The default is <see cref="PlatformMLDsa"/>; another is set in <see cref="NKeysOptions"/>.
 /// </summary>
 /// <remarks>
-/// An implementation must copy any seed or key bytes it keeps. The spans it is given point at buffers
-/// the caller clears or reuses as soon as the call returns, so a key that held on to one would lose its
-/// key material.
+/// The spans an implementation is given are borrowed for the call. They point at buffers the caller owns
+/// and may clear or reuse at any time afterwards, so an implementation must copy any seed or key bytes
+/// it keeps.
 /// </remarks>
 public interface IMLDsaProvider
 {
@@ -23,7 +23,7 @@ public interface IMLDsaProvider
     /// Derives a key pair from a 32-byte seed (FIPS 204 ML-DSA.KeyGen_internal).
     /// </summary>
     /// <param name="algorithm">One of the ML-DSA algorithms.</param>
-    /// <param name="seed">The 32-byte seed. The caller clears it after the call: copy what the key needs.</param>
+    /// <param name="seed">The 32-byte seed, borrowed for the call: copy what the key needs.</param>
     /// <returns>A key that can sign and verify.</returns>
     IMLDsaKey ImportSeed(NKeysAlgorithm algorithm, ReadOnlySpan<byte> seed);
 

@@ -7,8 +7,8 @@ namespace NATS.NKeys;
 /// The default is <see cref="PlatformAesGcm"/>, which needs .NET 8 or later; on .NET Standard 2.0 one must be set in <see cref="NKeysOptions"/> to seal or open a message.
 /// </summary>
 /// <remarks>
-/// An implementation must not keep the key, nonce or plaintext spans it is given past the call: the caller
-/// clears those buffers when the call returns.
+/// An implementation must not keep the key, nonce or plaintext spans it is given past the call: they are
+/// borrowed, and the caller may clear or reuse those buffers at any time afterwards.
 /// </remarks>
 public interface IAesGcmProvider
 {
