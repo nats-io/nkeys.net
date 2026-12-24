@@ -157,32 +157,39 @@ internal static class PqStrKey
             throw new NKeysException("Invalid public key encoding.");
         }
 
-        if (!TryParseHeader(raw, allowPrivate: false, out var prefix, out algorithm, out var isId, out var offset))
+        try
         {
+            if (!TryParseHeader(raw, allowPrivate: false, out var prefix, out algorithm, out var isId, out var offset))
+            {
+                throw new NKeysException("Invalid post-quantum public key.");
+            }
+
+            if (isId)
+            {
+                throw new NKeysException("Key ID is not a public key.");
+            }
+
+            if (raw.Length - offset != PublicKeySize(algorithm))
+            {
+                throw new NKeysException("Invalid public key length.");
+            }
+
+            // An X-Wing key starts with the ML-KEM-768 encapsulation key. Go nkeys refuses one that
+            // fails the FIPS 203 check, and so does every provider when the key is loaded; checking
+            // here makes the helpers that only read the string agree with them.
+            if (algorithm == NKeysAlgorithm.XWingMLDsa44 && !IsValidMLKem768EncapsulationKey(raw.AsSpan(offset, MLKem768EncapsulationKeySize)))
+            {
+                throw new NKeysException("Invalid public key.");
+            }
+
+            role = (PrefixByte)prefix;
+            return raw.AsSpan(offset).ToArray();
+        }
+        finally
+        {
+            // Whatever the text was, a seed or private key included, and whether or not it was accepted.
             Array.Clear(raw, 0, raw.Length);
-            throw new NKeysException("Invalid post-quantum public key.");
         }
-
-        if (isId)
-        {
-            throw new NKeysException("Key ID is not a public key.");
-        }
-
-        if (raw.Length - offset != PublicKeySize(algorithm))
-        {
-            throw new NKeysException("Invalid public key length.");
-        }
-
-        // An X-Wing key starts with the ML-KEM-768 encapsulation key. Go nkeys refuses one that
-        // fails the FIPS 203 check, and so does every provider when the key is loaded; checking
-        // here makes the helpers that only read the string agree with them.
-        if (algorithm == NKeysAlgorithm.XWingMLDsa44 && !IsValidMLKem768EncapsulationKey(raw.AsSpan(offset, MLKem768EncapsulationKeySize)))
-        {
-            throw new NKeysException("Invalid public key.");
-        }
-
-        role = (PrefixByte)prefix;
-        return raw.AsSpan(offset).ToArray();
     }
 
     /// <summary>
