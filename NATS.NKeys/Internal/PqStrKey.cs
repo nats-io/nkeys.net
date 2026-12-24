@@ -251,17 +251,28 @@ internal static class PqStrKey
     {
         role = default;
         algorithm = default;
-        if (text.Length > MaxEncodedIdLength
-            || !TryDecodeRaw(text, MaxEncodedIdLength, out var raw)
-            || !TryParseHeader(raw, allowPrivate: false, out var prefix, out algorithm, out var isId, out var offset)
-            || !isId
-            || raw.Length - offset != IdDigestSize(algorithm))
+        if (text.Length > MaxEncodedIdLength || !TryDecodeRaw(text, MaxEncodedIdLength, out var raw))
         {
             throw new NKeysException("Invalid post-quantum ID.");
         }
 
-        role = (PrefixByte)prefix;
-        return raw.AsSpan(offset).ToArray();
+        try
+        {
+            if (!TryParseHeader(raw, allowPrivate: false, out var prefix, out algorithm, out var isId, out var offset)
+                || !isId
+                || raw.Length - offset != IdDigestSize(algorithm))
+            {
+                throw new NKeysException("Invalid post-quantum ID.");
+            }
+
+            role = (PrefixByte)prefix;
+            return raw.AsSpan(offset).ToArray();
+        }
+        finally
+        {
+            // A private key string is short enough to get this far, and it holds the seed.
+            Array.Clear(raw, 0, raw.Length);
+        }
     }
 
     /// <summary>The private key string: the P prefix with the algorithm header over the 32-byte seed.</summary>

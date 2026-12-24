@@ -16,13 +16,20 @@ internal static class Kdf
         HKDF.Extract(HashAlgorithmName.SHA256, ikm, salt, prk);
 #else
         var key = salt.IsEmpty ? new byte[HashSize] : salt.ToArray();
-        using var hmac = new HMACSHA256(key);
         var input = ikm.ToArray();
-        var output = hmac.ComputeHash(input);
-        output.CopyTo(prk);
-        Zero(key);
-        Zero(input);
-        Zero(output);
+        byte[]? output = null;
+        try
+        {
+            using var hmac = new HMACSHA256(key);
+            output = hmac.ComputeHash(input);
+            output.CopyTo(prk);
+        }
+        finally
+        {
+            Zero(key);
+            Zero(input);
+            Zero(output);
+        }
 #endif
     }
 
@@ -35,29 +42,34 @@ internal static class Kdf
             throw new ArgumentException("Output too long", nameof(output));
 
         var key = prk.ToArray();
-        using var hmac = new HMACSHA256(key);
-
-        // T(n) = HMAC(prk, T(n-1) || info || n)
         var input = new byte[HashSize + info.Length + 1];
         var previous = Array.Empty<byte>();
-        byte counter = 1;
-        while (!output.IsEmpty)
+        try
         {
-            previous.CopyTo(input, 0);
-            info.CopyTo(input.AsSpan(previous.Length));
-            input[previous.Length + info.Length] = counter++;
-            var block = hmac.ComputeHash(input, 0, previous.Length + info.Length + 1);
-            Zero(previous);
-            previous = block;
+            using var hmac = new HMACSHA256(key);
 
-            var take = Math.Min(HashSize, output.Length);
-            block.AsSpan(0, take).CopyTo(output);
-            output = output.Slice(take);
+            // T(n) = HMAC(prk, T(n-1) || info || n)
+            byte counter = 1;
+            while (!output.IsEmpty)
+            {
+                previous.CopyTo(input, 0);
+                info.CopyTo(input.AsSpan(previous.Length));
+                input[previous.Length + info.Length] = counter++;
+                var block = hmac.ComputeHash(input, 0, previous.Length + info.Length + 1);
+                Zero(previous);
+                previous = block;
+
+                var take = Math.Min(HashSize, output.Length);
+                block.AsSpan(0, take).CopyTo(output);
+                output = output.Slice(take);
+            }
         }
-
-        Zero(key);
-        Zero(input);
-        Zero(previous);
+        finally
+        {
+            Zero(key);
+            Zero(input);
+            Zero(previous);
+        }
 #endif
     }
 

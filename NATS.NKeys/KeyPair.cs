@@ -914,21 +914,29 @@ public sealed class KeyPair : IDisposable
     private static PrefixByte DecodeClassicalPublicKey(ReadOnlySpan<char> publicKey, Span<byte> key)
     {
         Span<byte> buffer = stackalloc byte[64];
-        var len = Decode(publicKey, buffer);
-        var prefix = TypeFromPrefix(buffer[0]);
-        if (!prefix.HasValue || len != 1 + ClassicalPublicKeyLength)
+        try
         {
-            throw new NKeysException("Not a valid public NKey");
-        }
+            var len = Decode(publicKey, buffer);
+            var prefix = TypeFromPrefix(buffer[0]);
+            if (!prefix.HasValue || len != 1 + ClassicalPublicKeyLength)
+            {
+                throw new NKeysException("Not a valid public NKey");
+            }
 
-        var raw = buffer.Slice(1, ClassicalPublicKeyLength);
-        if (prefix.Value != PrefixByte.Curve && KeyStrings.IsSmallOrder(raw))
+            var raw = buffer.Slice(1, ClassicalPublicKeyLength);
+            if (prefix.Value != PrefixByte.Curve && KeyStrings.IsSmallOrder(raw))
+            {
+                throw new NKeysException("Not a valid public NKey");
+            }
+
+            raw.CopyTo(key);
+            return prefix.Value;
+        }
+        finally
         {
-            throw new NKeysException("Not a valid public NKey");
+            // The text may have been a seed, which decodes into the same buffer before it is refused.
+            Kdf.Zero(buffer);
         }
-
-        raw.CopyTo(key);
-        return prefix.Value;
     }
 
     // Canonical Base32 only (no padding, no dangling character, zero trailing bits), then the

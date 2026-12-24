@@ -43,11 +43,23 @@ internal sealed class Hpke : IDisposable
         LabeledExtract(default, LabelInfoHash, info, context.Slice(1 + HashSize));
 
         Span<byte> secret = stackalloc byte[HashSize];
-        LabeledExtract(sharedSecret, LabelSecret, default, secret);
-        LabeledExpand(secret, LabelKey, context, _key);
-        LabeledExpand(secret, LabelBaseNonce, context, _baseNonce);
-        LabeledExpand(secret, LabelExp, context, _exporterSecret);
-        Kdf.Zero(secret);
+        try
+        {
+            LabeledExtract(sharedSecret, LabelSecret, default, secret);
+            LabeledExpand(secret, LabelKey, context, _key);
+            LabeledExpand(secret, LabelBaseNonce, context, _baseNonce);
+            LabeledExpand(secret, LabelExp, context, _exporterSecret);
+        }
+        catch
+        {
+            // No caller gets this object, so nothing else would clear what was derived so far.
+            Dispose();
+            throw;
+        }
+        finally
+        {
+            Kdf.Zero(secret);
+        }
     }
 
     public void Export(ReadOnlySpan<byte> exporterContext, Span<byte> output) =>
@@ -83,8 +95,15 @@ internal sealed class Hpke : IDisposable
         SuiteId.CopyTo(span.Slice(Version.Length));
         label.CopyTo(span.Slice(Version.Length + SuiteId.Length));
         ikm.CopyTo(span.Slice(Version.Length + SuiteId.Length + label.Length));
-        Kdf.Extract(labeled, salt, prk);
-        Kdf.Zero(labeled);
+        try
+        {
+            Kdf.Extract(labeled, salt, prk);
+        }
+        finally
+        {
+            // The copy holds the shared secret when that is the input.
+            Kdf.Zero(labeled);
+        }
     }
 
     private static void LabeledExpand(ReadOnlySpan<byte> prk, ReadOnlySpan<byte> label, ReadOnlySpan<byte> info, Span<byte> output)
