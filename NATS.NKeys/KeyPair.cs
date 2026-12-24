@@ -316,12 +316,19 @@ public sealed class KeyPair : IDisposable
     /// <param name="prefix">The prefix byte for the <see cref="KeyPair"/> object. Must be a valid prefix.</param>
     /// <param name="rng">The random number generator used to generate the seed.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if the random number generator is null.</exception>
     /// <exception cref="NKeysException">Thrown if the prefix is not valid.</exception>
     /// <remarks>
     /// Kept for existing callers. Use <see cref="CreatePair(PrefixByte, NKeysAlgorithm, RandomNumberGenerator)"/>, which names the algorithm.
     /// </remarks>
     [Obsolete("Use CreatePair(PrefixByte, NKeysAlgorithm, RandomNumberGenerator) and name the algorithm. This overload creates an Ed25519 key, or an X25519 key for PrefixByte.Curve.")]
-    public static KeyPair CreatePair(PrefixByte prefix, RandomNumberGenerator rng) => CreateClassicalPair(prefix, rng);
+    public static KeyPair CreatePair(PrefixByte prefix, RandomNumberGenerator rng)
+    {
+        if (rng == null)
+            throw new ArgumentNullException(nameof(rng));
+
+        return CreateClassicalPair(prefix, rng);
+    }
 
     /// <summary>
     /// Creates a new <see cref="KeyPair"/> object with the specified prefix and algorithm.
@@ -730,6 +737,9 @@ public sealed class KeyPair : IDisposable
         case NKeysAlgorithm.MLDsa65:
         case NKeysAlgorithm.MLDsa87:
         case NKeysAlgorithm.XWingMLDsa44:
+            // Nothing is read from the generator for a role the algorithm cannot have.
+            PqStrKey.CheckRole(prefix, algorithm);
+
             var seed = new byte[PqStrKey.SeedLength];
             try
             {

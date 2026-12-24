@@ -85,6 +85,9 @@ internal static class PqStrKey
         return true;
     }
 
+    /// <summary>Throws unless the role fits the algorithm.</summary>
+    public static void CheckRole(PrefixByte role, NKeysAlgorithm algorithm) => CheckRoleAndAlgorithm(role, algorithm);
+
     /// <summary>Throws unless the role fits the algorithm and the seed has the right length.</summary>
     public static void CheckSeed(PrefixByte role, NKeysAlgorithm algorithm, ReadOnlySpan<byte> seed)
     {

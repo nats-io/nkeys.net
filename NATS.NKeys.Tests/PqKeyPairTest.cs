@@ -418,6 +418,42 @@ public class PqKeyPairTest
         Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519, null!, NKeysOptions.Default));
         Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519, new FixedRng(), null!));
         Assert.Throws<ArgumentException>(() => KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519, new FixedRng(), new NKeysOptions { MLDsaProvider = null! }));
+#pragma warning disable CS0618
+        Assert.Equal("rng", Assert.Throws<ArgumentNullException>(() => KeyPair.CreatePair(PrefixByte.User, (System.Security.Cryptography.RandomNumberGenerator)null!)).ParamName);
+#pragma warning restore CS0618
+    }
+
+    // Go nkeys v1.0.0-0 CreatePairWithRand checks the role and the algorithm before it reads the seed.
+    [Theory]
+    [InlineData(PrefixByte.Curve, NKeysAlgorithm.Ed25519)]
+    [InlineData(PrefixByte.User, NKeysAlgorithm.X25519)]
+    [InlineData(PrefixByte.Curve, NKeysAlgorithm.MLDsa44)]
+    [InlineData(PrefixByte.Curve, NKeysAlgorithm.MLDsa65)]
+    [InlineData(PrefixByte.Curve, NKeysAlgorithm.MLDsa87)]
+    [InlineData(PrefixByte.User, NKeysAlgorithm.XWingMLDsa44)]
+    [InlineData(PrefixByte.User, NKeysAlgorithm.Unknown)]
+    [InlineData((PrefixByte)1, NKeysAlgorithm.Ed25519)]
+    [InlineData((PrefixByte)1, NKeysAlgorithm.X25519)]
+    [InlineData((PrefixByte)1, NKeysAlgorithm.MLDsa44)]
+    [InlineData((PrefixByte)1, NKeysAlgorithm.XWingMLDsa44)]
+    [InlineData((PrefixByte)(18 << 3), NKeysAlgorithm.MLDsa44)]
+    [InlineData((PrefixByte)(15 << 3), NKeysAlgorithm.MLDsa44)]
+    public void Create_pair_reads_no_random_bytes_for_an_invalid_request(PrefixByte prefix, NKeysAlgorithm algorithm)
+    {
+        var options = new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = BouncyCastleMLKem.Instance };
+        var rng = new CountingRng();
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(prefix, algorithm, rng));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(prefix, algorithm, rng, options));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(prefix, algorithm));
+        Assert.Throws<NKeysException>(() => KeyPair.CreatePair(prefix, algorithm, options));
+        if (prefix == (PrefixByte)1)
+        {
+#pragma warning disable CS0618
+            Assert.Throws<NKeysException>(() => KeyPair.CreatePair(prefix, rng));
+#pragma warning restore CS0618
+        }
+
+        Assert.Equal(0, rng.Calls);
     }
 
     // A signature from one provider must verify under every provider, and only as issued.
@@ -464,5 +500,12 @@ public class PqKeyPairTest
     {
         using var document = JsonDocument.Parse(File.ReadAllText("nkeys_pq_vectors.json"));
         return document.RootElement.Clone();
+    }
+
+    private sealed class CountingRng : System.Security.Cryptography.RandomNumberGenerator
+    {
+        public int Calls { get; private set; }
+
+        public override void GetBytes(byte[] data) => Calls++;
     }
 }
