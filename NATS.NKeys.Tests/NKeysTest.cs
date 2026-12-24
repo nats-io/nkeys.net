@@ -383,7 +383,61 @@ public class NKeysTest(ITestOutputHelper output)
         // Replace with invalid base32 chars (lowercase, digits 0/1/8/9, symbols)
         var chars = publicKey.ToCharArray();
         chars[5] = '!';
-        Assert.Throws<ArgumentException>(() => KeyPair.DecodePubCurveKey(new string(chars)));
+        var ex = Assert.Throws<NKeysException>(() => KeyPair.DecodePubCurveKey(new string(chars)));
+        Assert.Equal("Not a valid curve key", ex.Message);
+    }
+
+    // Go nkeys v1.0.0-0 refuses each of these as the peer key of Seal and Open.
+    [Theory]
+    [InlineData("padding")]
+    [InlineData("extra-character")]
+    [InlineData("non-alphabet-character")]
+    [InlineData("lower-case")]
+    [InlineData("leading-space")]
+    [InlineData("trailing-space")]
+    public void Seal_and_Open_refuse_a_peer_key_that_is_not_canonical(string form)
+    {
+        var sender = KeyPair.CreatePair(PrefixByte.Curve);
+        var receiver = KeyPair.CreatePair(PrefixByte.Curve);
+        var key = receiver.GetPublicKey();
+        var peer = form switch
+        {
+            "padding" => key + "=",
+            "extra-character" => key + "A",
+            "non-alphabet-character" => key.Substring(0, 5) + "!" + key.Substring(6),
+            "lower-case" => key.ToLowerInvariant(),
+            "leading-space" => " " + key,
+            _ => key + " ",
+        };
+
+        var ex = Assert.Throws<NKeysException>(() => sender.Seal([1, 2, 3], peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+
+        var sealedForSender = receiver.Seal([1, 2, 3], sender.GetPublicKey());
+        ex = Assert.Throws<NKeysException>(() => sender.Open(sealedForSender, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+    }
+
+    // Go nkeys v1.0.0-0 removes CR and LF from the peer key of Seal and Open.
+    [Theory]
+    [InlineData("inner-lf")]
+    [InlineData("trailing-crlf")]
+    [InlineData("trailing-lf")]
+    public void Seal_and_Open_ignore_line_breaks_in_a_peer_key(string form)
+    {
+        var sender = KeyPair.CreatePair(PrefixByte.Curve);
+        var receiver = KeyPair.CreatePair(PrefixByte.Curve);
+        string Wrap(string key) => form switch
+        {
+            "inner-lf" => key.Substring(0, 20) + "\n" + key.Substring(20),
+            "trailing-crlf" => key + "\r\n",
+            _ => key + "\n",
+        };
+
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, Wrap(receiver.GetPublicKey()));
+        Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
+        Assert.Equal(message, receiver.Open(encrypted, Wrap(sender.GetPublicKey())));
     }
 
     [Fact]

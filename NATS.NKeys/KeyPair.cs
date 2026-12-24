@@ -19,10 +19,12 @@ public sealed class KeyPair : IDisposable
     private const int CurveKeyLen = 32;
     private const int ClassicalPublicKeyLength = 32;
     private const int CurveDecodeLen = 35;
+    private const int CurveEncodedLen = 56;
     private const int CurveNonceLen = 24;
     private const string XKeyVersionV1 = "xkv1";
     private static readonly byte[] XKeyVersionV1Bytes = Encoding.ASCII.GetBytes(XKeyVersionV1);
     private static readonly int Vlen = XKeyVersionV1.Length;
+    private static readonly char[] LineBreaks = ['\r', '\n'];
 
     private readonly PrefixByte _type;
     private readonly byte[] _seed;
@@ -597,18 +599,20 @@ public sealed class KeyPair : IDisposable
         return pub;
     }
 
+    // The X25519 public key of the other side of Seal or Open. CR and LF are removed first, as
+    // Go nkeys does for a peer key; what is left must be the canonical string of a curve key.
     internal static void DecodePubCurveKey(string key, Span<byte> pub)
     {
-        Span<byte> buf = stackalloc byte[CurveDecodeLen];
-        var keySpan = key.AsSpan();
-        var length = Base32.GetDataLength(keySpan);
+        var text = key ?? string.Empty;
+        if (text.IndexOfAny(LineBreaks) >= 0)
+        {
+            text = text.Replace("\r", string.Empty).Replace("\n", string.Empty);
+        }
 
-        if (length != CurveDecodeLen)
+        if (text.Length != CurveEncodedLen || !StrictBase32.TryDecode(text.AsSpan(), out var buf) || buf.Length != CurveDecodeLen)
         {
             throw new NKeysException("Not a valid curve key");
         }
-
-        Base32.FromBase32(keySpan, buf);
 
         if (buf[0] != (byte)PrefixByte.Curve)
         {
@@ -616,12 +620,12 @@ public sealed class KeyPair : IDisposable
         }
 
         var crc = (ushort)(buf[CurveDecodeLen - 2] | buf[CurveDecodeLen - 1] << 8);
-        if (crc != Crc16.Checksum(buf.Slice(0, CurveDecodeLen - 2)))
+        if (crc != Crc16.Checksum(buf.AsSpan(0, CurveDecodeLen - 2)))
         {
             ThrowInvalidCrcException();
         }
 
-        buf.Slice(1, CurveKeyLen).CopyTo(pub);
+        buf.AsSpan(1, CurveKeyLen).CopyTo(pub);
     }
 
     private static void CheckOptions(NKeysOptions options)
