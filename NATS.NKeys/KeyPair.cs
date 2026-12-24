@@ -475,15 +475,12 @@ public sealed class KeyPair : IDisposable
     /// <see cref="ArgumentException"/>, which is then the inner exception, and for an Ed25519 key if the message
     /// or signature memory is not backed by an array.
     /// </exception>
-    /// <exception cref="ArgumentException">May be thrown for an Ed25519 key if the array behind the signature memory is too short; see the remarks.</exception>
+    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature memory is shorter than 64 bytes.</exception>
     /// <exception cref="PlatformNotSupportedException">Thrown by an ML-DSA provider that has no implementation on this platform. It is not wrapped.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     /// <remarks>
     /// The signature memory must be <see cref="SignatureSize"/> bytes. An ML-DSA key refuses any other length.
-    /// An Ed25519 key does not check the length of the memory: pass exactly 64 bytes. Only the array behind
-    /// the memory is checked: if 64 bytes from the start of the memory do not fit in it, the call fails with
-    /// <see cref="ArgumentException"/> or <see cref="IndexOutOfRangeException"/>. A slice shorter than 64 bytes
-    /// of a longer array is not detected, and the bytes after it are written. ML-DSA keys sign with an empty context.
+    /// An Ed25519 key takes at least 64 bytes and writes the first 64. ML-DSA keys sign with an empty context.
     /// </remarks>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature)
     {
@@ -500,6 +497,9 @@ public sealed class KeyPair : IDisposable
 
         if (_sk.Length == 0)
             ThrowNoSecretKeyException();
+
+        if (signature.Length < Ed25519.SignatureSize)
+            throw new ArgumentException("Signature memory is shorter than 64 bytes", nameof(signature));
 
         if (!MemoryMarshal.TryGetArray(message, out var messageArray))
             ThrowCouldNotGetArrayException(nameof(message));
@@ -561,7 +561,7 @@ public sealed class KeyPair : IDisposable
     /// Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no
     /// contexts, and in the cases <see cref="Sign(ReadOnlyMemory{byte}, Memory{byte})"/> lists.
     /// </exception>
-    /// <exception cref="ArgumentException">May be thrown for an Ed25519 key, as for <see cref="Sign(ReadOnlyMemory{byte}, Memory{byte})"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown for an Ed25519 key if the signature memory is shorter than 64 bytes.</exception>
     /// <exception cref="PlatformNotSupportedException">Thrown by an ML-DSA provider that has no implementation on this platform. It is not wrapped.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature, string context)

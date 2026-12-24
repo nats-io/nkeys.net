@@ -120,6 +120,40 @@ public class NKeysTest(ITestOutputHelper output)
         Assert.Equal("Invalid curve key operation", exception.Message);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(32)]
+    [InlineData(63)]
+    public void Sign_refuses_signature_memory_shorter_than_64_bytes(int length)
+    {
+        var pair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        var message = new ReadOnlyMemory<byte>([1, 2]);
+
+        // A slice of a longer array: nothing outside the slice may be written.
+        var buffer = new byte[128];
+        var exception = Assert.Throws<ArgumentException>(() => pair.Sign(message, buffer.AsMemory(8, length)));
+        Assert.Equal("signature", exception.ParamName);
+        Assert.Throws<ArgumentException>(() => pair.Sign(message, buffer.AsMemory(8, length), string.Empty));
+        Assert.All(buffer, b => Assert.Equal(0, b));
+
+        Assert.Throws<ArgumentException>(() => pair.Sign(message, new byte[length]));
+    }
+
+    [Fact]
+    public void Sign_writes_the_first_64_bytes_of_longer_signature_memory()
+    {
+        var pair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        var message = new ReadOnlyMemory<byte>([1, 2]);
+
+        var buffer = new byte[128];
+        pair.Sign(message, buffer.AsMemory(8, 100));
+
+        Assert.True(pair.Verify(message, buffer.AsMemory(8, 64)));
+        Assert.All(buffer.AsSpan(0, 8).ToArray(), b => Assert.Equal(0, b));
+        Assert.All(buffer.AsSpan(72).ToArray(), b => Assert.Equal(0, b));
+    }
+
     [MemberData(nameof(PrefixData))]
     [Theory]
     public void Create_key_pair(PrefixByte prefix, char initial)
