@@ -520,7 +520,7 @@ public sealed class KeyPair : IDisposable
     /// <param name="receiver">The public key of the receiver to encrypt the data for. CR and LF in an X25519 key are ignored.</param>
     /// <returns>A byte array containing the sealed encrypted message including necessary metadata.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the data or receiver is null.</exception>
-    /// <exception cref="NKeysException">Thrown if the receiver's public key is invalid.</exception>
+    /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, or if the receiver's public key is invalid.</exception>
     public byte[] Seal(byte[] data, string receiver)
     {
         if (_type != PrefixByte.Curve)
@@ -528,17 +528,17 @@ public sealed class KeyPair : IDisposable
             throw new NKeysException("Curve key only operation");
         }
 
-        if (_xwing != null)
-        {
-            if (data == null)
-                throw new ArgumentNullException(nameof(data));
-            if (receiver == null)
-                throw new ArgumentNullException(nameof(receiver));
-            if (_seed.Length == 0)
-                ThrowNoSeedException();
+        if (data == null)
+            throw new ArgumentNullException(nameof(data));
+        if (receiver == null)
+            throw new ArgumentNullException(nameof(receiver));
 
+        // A key loaded from a public key has nothing to seal with.
+        if (_seed.Length == 0)
+            ThrowNoSeedException();
+
+        if (_xwing != null)
             return _xwing.Seal(data, receiver);
-        }
 
         var rpub = DecodePubCurveKey(receiver);
 
@@ -568,7 +568,8 @@ public sealed class KeyPair : IDisposable
     /// <param name="input">The encrypted data to decrypt.</param>
     /// <param name="sender">The sender's public key used for encryption. CR and LF in an X25519 key are ignored.</param>
     /// <returns>The decrypted byte array of the original data.</returns>
-    /// <exception cref="NKeysException">Thrown if the input data or the sender's public key is invalid, or decryption fails.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when either the input or sender is null.</exception>
+    /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, if the input data or the sender's public key is invalid, or if decryption fails.</exception>
     public byte[] Open(byte[] input, string sender)
     {
         if (_type != PrefixByte.Curve)
@@ -576,17 +577,17 @@ public sealed class KeyPair : IDisposable
             throw new NKeysException("Curve key only operation");
         }
 
-        if (_xwing != null)
-        {
-            if (input == null)
-                throw new ArgumentNullException(nameof(input));
-            if (sender == null)
-                throw new ArgumentNullException(nameof(sender));
-            if (_seed.Length == 0)
-                ThrowNoSeedException();
+        if (input == null)
+            throw new ArgumentNullException(nameof(input));
+        if (sender == null)
+            throw new ArgumentNullException(nameof(sender));
 
+        // A key loaded from a public key has nothing to open with.
+        if (_seed.Length == 0)
+            ThrowNoSeedException();
+
+        if (_xwing != null)
             return _xwing.Open(input, sender);
-        }
 
         if (input.Length < Vlen + CurveNonceLen + TweetNaCl.BoxBoxZeroBytes)
         {

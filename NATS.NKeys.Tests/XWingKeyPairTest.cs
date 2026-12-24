@@ -196,6 +196,30 @@ public class XWingKeyPairTest
         Assert.Throws<ObjectDisposedException>(() => disposed.Open(message, publicKey));
     }
 
+    // The same checks, in the same order, as for an X25519 key.
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Seal_and_Open_check_arguments_and_need_the_private_key(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        var options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes };
+        using var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        var key = kp.GetPublicKey();
+        using var publicOnly = KeyPair.FromPublicKey(key.AsSpan(), options);
+        var encrypted = kp.Seal([1, 2, 3], key);
+
+        foreach (var pair in new[] { kp, publicOnly })
+        {
+            Assert.Equal("data", Assert.Throws<ArgumentNullException>(() => pair.Seal(null!, key)).ParamName);
+            Assert.Equal("receiver", Assert.Throws<ArgumentNullException>(() => pair.Seal([1], null!)).ParamName);
+            Assert.Equal("input", Assert.Throws<ArgumentNullException>(() => pair.Open(null!, key)).ParamName);
+            Assert.Equal("sender", Assert.Throws<ArgumentNullException>(() => pair.Open(encrypted, null!)).ParamName);
+        }
+
+        Assert.Equal("No seed", Assert.Throws<NKeysException>(() => publicOnly.Seal([1], key)).Message);
+        Assert.Equal("No seed", Assert.Throws<NKeysException>(() => publicOnly.Open(encrypted, key)).Message);
+    }
+
     [Theory]
     [MemberData(nameof(Providers))]
     public void Create_pair_takes_the_seed_from_the_generator(string providerName)

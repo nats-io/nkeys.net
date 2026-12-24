@@ -440,6 +440,43 @@ public class NKeysTest(ITestOutputHelper output)
         Assert.Equal(message, receiver.Open(encrypted, Wrap(sender.GetPublicKey())));
     }
 
+    // Go nkeys v1.0.0-0 gives "cannot seal" and "cannot open" for a curve key loaded from a public key.
+    [Fact]
+    public void Seal_and_Open_need_the_private_key()
+    {
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var publicOnly = KeyPair.FromPublicKey(receiver.GetPublicKey());
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, receiver.GetPublicKey());
+
+        Assert.Equal("No seed", Assert.Throws<NKeysException>(() => publicOnly.Seal(message, sender.GetPublicKey())).Message);
+        Assert.Equal("No seed", Assert.Throws<NKeysException>(() => publicOnly.Open(encrypted, sender.GetPublicKey())).Message);
+        Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
+    }
+
+    [Fact]
+    public void Seal_and_Open_check_for_null()
+    {
+        using var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var publicOnly = KeyPair.FromPublicKey(kp.GetPublicKey());
+        var key = kp.GetPublicKey();
+        var encrypted = kp.Seal([1, 2, 3], key);
+
+        foreach (var pair in new[] { kp, publicOnly })
+        {
+            Assert.Equal("data", Assert.Throws<ArgumentNullException>(() => pair.Seal(null!, key)).ParamName);
+            Assert.Equal("receiver", Assert.Throws<ArgumentNullException>(() => pair.Seal([1], null!)).ParamName);
+            Assert.Equal("input", Assert.Throws<ArgumentNullException>(() => pair.Open(null!, key)).ParamName);
+            Assert.Equal("sender", Assert.Throws<ArgumentNullException>(() => pair.Open(encrypted, null!)).ParamName);
+        }
+
+        // A signing key refuses before it looks at the arguments.
+        using var user = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        Assert.Throws<NKeysException>(() => user.Seal(null!, key));
+        Assert.Throws<NKeysException>(() => user.Open(null!, key));
+    }
+
     [Fact]
     public void DecodePubCurveKey_different_keys_produce_different_results()
     {
