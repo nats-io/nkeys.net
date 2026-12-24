@@ -303,10 +303,32 @@ public class PqStrKeyTest
             Assert.False(KeyPair.TryGetSeedInfo(text.AsSpan(), out _, out _), label);
             Assert.False(KeyPair.TryGetId(text.AsSpan(), out _), label);
             Assert.False(KeyPair.IsValidId(role, text.AsSpan()), label);
-            Assert.False(IsValidPublicKeyOrRefused(role, text), label);
+
+            // Not a key and not a well-formed ID, so IsValidPublicKey throws: it returns false
+            // only for a key of another role and for a well-formed ID.
+            Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(role, text.AsSpan()));
             Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text.AsSpan()));
             Assert.Throws<NKeysException>(() => KeyPair.FromSeed(text.AsSpan()));
         }
+    }
+
+    [Fact]
+    public void IsValidPublicKey_returns_false_only_for_a_well_formed_id()
+    {
+        var v = Find("vectors", "ml-dsa-44-user");
+        var id = Str(v, "id");
+        Assert.False(KeyPair.IsValidPublicKey(PrefixByte.User, id.AsSpan()));
+        Assert.False(KeyPair.IsValidPublicKey(PrefixByte.Account, id.AsSpan()));
+        Assert.False(KeyPair.IsValidPublicKey(PrefixByte.Account, Str(v, "public_key").AsSpan()));
+
+        // An ML-DSA-44 ID header with a valid CRC16 and no digest.
+        const string empty = "UPQ2RLPT";
+        Assert.False(KeyPair.TryGetKeyInfo(empty.AsSpan(), out _, out _));
+        Assert.False(KeyPair.IsValidId(PrefixByte.User, empty.AsSpan()));
+        Assert.True(KeyPair.TryGetKeyHeader(empty.AsSpan(), out var role, out var algorithm));
+        Assert.Equal(PrefixByte.User, role);
+        Assert.Equal(NKeysAlgorithm.MLDsa44, algorithm);
+        Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, empty.AsSpan()));
     }
 
     [Fact]
@@ -413,18 +435,6 @@ public class PqStrKeyTest
         }
 
         throw new InvalidOperationException("No payload with equal CRC16 bytes");
-    }
-
-    private static bool IsValidPublicKeyOrRefused(PrefixByte role, string text)
-    {
-        try
-        {
-            return KeyPair.IsValidPublicKey(role, text.AsSpan());
-        }
-        catch (NKeysException)
-        {
-            return false;
-        }
     }
 
     private static JsonElement Load()

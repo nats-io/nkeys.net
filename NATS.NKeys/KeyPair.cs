@@ -101,9 +101,16 @@ public sealed class KeyPair : IDisposable
     /// </summary>
     /// <param name="prefix">The expected prefix type to validate against.</param>
     /// <param name="publicKey">The public key to validate.</param>
-    /// <returns><c>true</c> if the public key matches the specified prefix; otherwise, <c>false</c>.</returns>
-    /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey or cannot be decoded.</exception>
+    /// <returns>
+    /// <c>true</c> if the text is a public key with the given prefix; <c>false</c> if it is a public key with
+    /// another prefix, or a well-formed post-quantum key ID, which is not a public key.
+    /// </returns>
+    /// <exception cref="NKeysException">
+    /// Thrown for any other text: one that cannot be decoded, a seed or private key, a key or key ID of the
+    /// wrong length, an Ed25519 key of small order, or an X-Wing key whose ML-KEM part is not valid.
+    /// </exception>
     /// <remarks>
+    /// This method throws for text that is not a key; it returns <c>false</c> only for the two cases above.
     /// The bytes of an ML-DSA key are not checked beyond their length. The ML-KEM part of an X-Wing key
     /// must pass the FIPS 203 encapsulation key check, as it must for <see cref="FromPublicKey(ReadOnlySpan{char})"/>.
     /// </remarks>
@@ -111,8 +118,9 @@ public sealed class KeyPair : IDisposable
     {
         if (PqStrKey.IsPostQuantum(publicKey))
         {
-            // A hash ID is well formed but is not a public key.
-            if (PqStrKey.TryClassify(publicKey, out _, out _, out var isId, out _) && isId)
+            // A hash ID is well formed but is not a public key. One of the wrong length is not an
+            // ID either and is refused below like any other malformed text.
+            if (PqStrKey.TryClassify(publicKey, out _, out _, out var isId, out var lengthOk) && isId && lengthOk)
                 return false;
 
             PqStrKey.DecodePublicKey(publicKey, out var role, out _);
