@@ -737,23 +737,31 @@ public sealed class KeyPair : IDisposable
             text = text.Replace("\r", string.Empty).Replace("\n", string.Empty);
         }
 
-        if (text.Length != CurveEncodedLen || !StrictBase32.TryDecode(text.AsSpan(), out var buf) || buf.Length != CurveDecodeLen)
+        if (text.Length != CurveEncodedLen || !StrictBase32.TryDecode(text.AsSpan(), out var buf))
         {
             throw new NKeysException("Not a valid curve key");
         }
 
-        if (buf[0] != (byte)PrefixByte.Curve)
+        try
         {
-            throw new NKeysException("Not a valid curve key");
-        }
+            if (buf.Length != CurveDecodeLen || buf[0] != (byte)PrefixByte.Curve)
+            {
+                throw new NKeysException("Not a valid curve key");
+            }
 
-        var crc = (ushort)(buf[CurveDecodeLen - 2] | buf[CurveDecodeLen - 1] << 8);
-        if (crc != Crc16.Checksum(buf.AsSpan(0, CurveDecodeLen - 2)))
+            var crc = (ushort)(buf[CurveDecodeLen - 2] | buf[CurveDecodeLen - 1] << 8);
+            if (crc != Crc16.Checksum(buf.AsSpan(0, CurveDecodeLen - 2)))
+            {
+                ThrowInvalidCrcException();
+            }
+
+            buf.AsSpan(1, CurveKeyLen).CopyTo(pub);
+        }
+        finally
         {
-            ThrowInvalidCrcException();
+            // The text may have been a private key, which is as long as a public one.
+            Array.Clear(buf, 0, buf.Length);
         }
-
-        buf.AsSpan(1, CurveKeyLen).CopyTo(pub);
     }
 
     private static void CheckOptions(NKeysOptions options)

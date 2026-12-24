@@ -475,6 +475,28 @@ public class NKeysTest(ITestOutputHelper output)
         Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
     }
 
+    // The private key string of a curve key in Go nkeys is as long as its public key string.
+    [Fact]
+    public void Seal_and_Open_refuse_a_private_key_string_as_the_peer()
+    {
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, receiver.GetPublicKey());
+
+        var privateKey = new byte[32];
+        for (var i = 0; i < privateKey.Length; i++)
+            privateKey[i] = (byte)(i + 1);
+        var peer = EncodeRaw([15 << 3, .. privateKey]);
+        Assert.Equal(receiver.GetPublicKey().Length, peer.Length);
+        Assert.StartsWith("P", peer);
+
+        var ex = Assert.Throws<NKeysException>(() => sender.Seal(message, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+        ex = Assert.Throws<NKeysException>(() => receiver.Open(encrypted, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+    }
+
     // Go nkeys v1.0.0-0 gives "cannot seal" and "cannot open" for a curve key loaded from a public key.
     [Fact]
     public void Seal_and_Open_need_the_private_key()
