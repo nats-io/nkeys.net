@@ -479,8 +479,8 @@ public sealed class KeyPair : IDisposable
     /// <exception cref="PlatformNotSupportedException">Thrown by an ML-DSA provider that has no implementation on this platform. It is not wrapped.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     /// <remarks>
-    /// The signature memory must be <see cref="SignatureSize"/> bytes. An ML-DSA key refuses any other length.
-    /// An Ed25519 key takes at least 64 bytes and writes the first 64. ML-DSA keys sign with an empty context.
+    /// An ML-DSA key takes signature memory of exactly <see cref="SignatureSize"/> bytes. An Ed25519 key takes
+    /// at least 64 bytes and writes the first 64. ML-DSA keys sign with an empty context.
     /// </remarks>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature)
     {
@@ -554,7 +554,7 @@ public sealed class KeyPair : IDisposable
     /// Signs a message under a context. A signature made under a context verifies only under that context.
     /// </summary>
     /// <param name="message">The message to be signed.</param>
-    /// <param name="signature">The memory to store the signature, <see cref="SignatureSize"/> bytes.</param>
+    /// <param name="signature">The memory to store the signature: <see cref="SignatureSize"/> bytes, or more for an Ed25519 key.</param>
     /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as signing without one.</param>
     /// <exception cref="ArgumentNullException">Thrown if the context is null.</exception>
     /// <exception cref="NKeysException">
