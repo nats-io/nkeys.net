@@ -423,6 +423,33 @@ public class PqKeyPairTest
 #pragma warning restore CS0618
     }
 
+    // Signing is hedged: the same key, message and context give a different signature each time,
+    // and each one verifies. A comparison with one fixed signature would not show that.
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Signing_the_same_message_twice_gives_two_valid_signatures(string providerName)
+    {
+        var options = new NKeysOptions { MLDsaProvider = Provider(providerName) };
+        foreach (var algorithm in new[] { NKeysAlgorithm.MLDsa44, NKeysAlgorithm.MLDsa65, NKeysAlgorithm.MLDsa87 })
+        {
+            using var kp = KeyPair.CreatePair(PrefixByte.User, algorithm, options);
+            var publicKey = kp.GetPublicKey();
+            var message = new byte[] { 1, 2, 3, 4 };
+            foreach (var context in new[] { string.Empty, NKeysContexts.ClientAuthNonceV1 })
+            {
+                var first = new byte[kp.SignatureSize];
+                var second = new byte[kp.SignatureSize];
+                kp.Sign(message, first, context);
+                kp.Sign(message, second, context);
+                Assert.NotEqual(first, second);
+                Assert.True(kp.Verify(message, first, context));
+                Assert.True(kp.Verify(message, second, context));
+                AssertEveryProviderAccepts(publicKey, message, first, context);
+                AssertEveryProviderAccepts(publicKey, message, second, context);
+            }
+        }
+    }
+
     // A provider that cannot use a key or an input says so with CryptographicException or
     // ArgumentException. The caller gets NKeysException with that exception inside, as for an
     // X-Wing key. A provider that is not there at all stays PlatformNotSupportedException.

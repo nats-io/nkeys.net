@@ -321,6 +321,41 @@ public class XWingKeyPairTest
         }
     }
 
+    // A message that decrypts and authenticates but carries a sender signature that does not verify.
+    // Changing bytes of the ciphertext does not get this far: AES-GCM refuses those first.
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void Sender_signature_is_checked(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        var signing = new WrappingMLDsa(mldsa);
+        var verifying = new WrappingMLDsa(mldsa);
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = signing, MLKemProvider = mlkem, AesGcmProvider = aes });
+        using var recipient = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, new NKeysOptions { MLDsaProvider = verifying, MLKemProvider = mlkem, AesGcmProvider = aes });
+        byte[] data = [1, 2, 3];
+
+        var good = sender.Seal(data, recipient.GetPublicKey());
+        Assert.Equal(data, recipient.Open(good, sender.GetPublicKey()));
+        Assert.Equal(1, verifying.VerifyCalls);
+        Assert.Equal(0, verifying.VerifyFailures);
+
+        signing.CorruptSignatures = true;
+        var bad = sender.Seal(data, recipient.GetPublicKey());
+        Assert.Equal(good.Length, bad.Length);
+        var ex = Assert.Throws<NKeysException>(() => recipient.Open(bad, sender.GetPublicKey()));
+        Assert.Equal("Decryption failed", ex.Message);
+
+        // The verifier was asked and said no: the refusal is the signature check, not the decryption.
+        Assert.Equal(2, verifying.VerifyCalls);
+        Assert.Equal(1, verifying.VerifyFailures);
+
+        // A changed ciphertext is refused before the verifier is asked.
+        var changed = (byte[])good.Clone();
+        changed[changed.Length - 20] ^= 1;
+        Assert.Throws<NKeysException>(() => recipient.Open(changed, sender.GetPublicKey()));
+        Assert.Equal(2, verifying.VerifyCalls);
+    }
+
     [Fact]
     public void Every_provider_key_is_disposed_when_one_of_them_fails()
     {
