@@ -440,6 +440,35 @@ public class NKeysTest(ITestOutputHelper output)
         Assert.Equal(message, receiver.Open(encrypted, Wrap(sender.GetPublicKey())));
     }
 
+    // The encodings TestCurveRejectsLowOrderX25519Keys uses in Go nkeys v1.0.0-0: u = 0, u = 1, a point
+    // of order 8 and u = p - 1. Each gives an all-zero agreement with any private key.
+    [Theory]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")]
+    [InlineData("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    public void Seal_and_Open_refuse_a_low_order_peer_key(string hex)
+    {
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, receiver.GetPublicKey());
+
+        var point = new byte[32];
+        for (var i = 0; i < point.Length; i++)
+            point[i] = Convert.ToByte(hex.Substring(2 * i, 2), 16);
+        var peer = EncodeRaw([(byte)PrefixByte.Curve, .. point]);
+        Assert.Equal(point, KeyPair.DecodePubCurveKey(peer));
+
+        var ex = Assert.Throws<NKeysException>(() => sender.Seal(message, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+        ex = Assert.Throws<NKeysException>(() => receiver.Open(encrypted, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+
+        // A box made under the all-zero agreement is not opened either.
+        Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
+    }
+
     // Go nkeys v1.0.0-0 gives "cannot seal" and "cannot open" for a curve key loaded from a public key.
     [Fact]
     public void Seal_and_Open_need_the_private_key()

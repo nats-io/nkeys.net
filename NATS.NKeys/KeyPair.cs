@@ -541,6 +541,7 @@ public sealed class KeyPair : IDisposable
             return _xwing.Seal(data, receiver);
 
         var rpub = DecodePubCurveKey(receiver);
+        CheckAgreement(rpub);
 
         var nonce = new byte[CurveNonceLen];
         using (var rng = RandomNumberGenerator.Create())
@@ -603,6 +604,7 @@ public sealed class KeyPair : IDisposable
 
         Array.Copy(input, Vlen, nonce, 0, CurveNonceLen);
         var spub = DecodePubCurveKey(sender);
+        CheckAgreement(spub);
 
         try
         {
@@ -968,6 +970,26 @@ public sealed class KeyPair : IDisposable
             throw new NKeysException("Invalid signature buffer size");
 
         _mldsa!.Sign(message, context, signature);
+    }
+
+    // Go nkeys refuses a peer key whose X25519 agreement with this key is all zero, which is what
+    // a low-order point gives: the box key would then depend on neither private key.
+    private void CheckAgreement(byte[] peer)
+    {
+        byte[]? agreed = null;
+        try
+        {
+            // Throws on an all-zero result.
+            agreed = Curve25519.ScalarMultiplication(_seed, peer);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            throw new NKeysException("Not a valid curve key");
+        }
+        finally
+        {
+            Kdf.Zero(agreed);
+        }
     }
 
     private bool VerifyMLDsa(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context) =>
