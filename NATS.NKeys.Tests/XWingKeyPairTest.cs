@@ -471,6 +471,47 @@ public class XWingKeyPairTest
 #endif
     }
 
+#if NET8_0_OR_GREATER
+    // The platform provider is AES-256-GCM only: 32-byte key, 12-byte nonce, 16-byte tag.
+    [Theory]
+    [InlineData(32, 12, 16, null)]
+    [InlineData(16, 12, 16, "key")]
+    [InlineData(24, 12, 16, "key")]
+    [InlineData(31, 12, 16, "key")]
+    [InlineData(32, 11, 16, "nonce")]
+    [InlineData(32, 13, 16, "nonce")]
+    [InlineData(32, 12, 12, "tag")]
+    [InlineData(32, 12, 15, "tag")]
+    [InlineData(32, 12, 17, "tag")]
+    [InlineData(16, 12, 12, "key")]
+    public void Platform_aes_gcm_takes_only_the_documented_sizes(int keySize, int nonceSize, int tagSize, string? refused)
+    {
+        if (!PlatformAesGcm.Instance.IsSupported)
+            return;
+
+        var key = new byte[keySize];
+        var nonce = new byte[nonceSize];
+        var tag = new byte[tagSize];
+        var plaintext = new byte[] { 1, 2, 3 };
+        var ciphertext = new byte[plaintext.Length];
+        var opened = new byte[plaintext.Length];
+        byte[] aad = [4];
+
+        if (refused == null)
+        {
+            PlatformAesGcm.Instance.Encrypt(key, nonce, plaintext, ciphertext, tag, aad);
+            Assert.True(PlatformAesGcm.Instance.Decrypt(key, nonce, ciphertext, tag, opened, aad));
+            Assert.Equal(plaintext, opened);
+            tag[0] ^= 1;
+            Assert.False(PlatformAesGcm.Instance.Decrypt(key, nonce, ciphertext, tag, opened, aad));
+            return;
+        }
+
+        Assert.Equal(refused, Assert.Throws<ArgumentException>(() => PlatformAesGcm.Instance.Encrypt(key, nonce, plaintext, ciphertext, tag, aad)).ParamName);
+        Assert.Equal(refused, Assert.Throws<ArgumentException>(() => PlatformAesGcm.Instance.Decrypt(key, nonce, ciphertext, tag, opened, aad)).ParamName);
+    }
+#endif
+
     // A provider that fails must not leave a key or a later call in a bad state.
     [Fact]
     public void Sha3_provider_failure_is_reported_and_leaves_keys_usable()
