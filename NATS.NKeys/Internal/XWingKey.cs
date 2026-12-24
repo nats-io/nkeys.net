@@ -84,7 +84,7 @@ internal sealed class XWingKey : IDisposable
 
             return new XWingKey(options, mlkem, mldsa, x25519Secret, publicKey);
         }
-        catch (Exception e) when (e is CryptographicException or ArgumentException)
+        catch (Exception e) when (IsProviderFailure(e))
         {
             ReleaseAfterFailure(x25519Secret, mlkem, mldsa);
             throw new NKeysException("Could not create the key pair", e);
@@ -145,22 +145,13 @@ internal sealed class XWingKey : IDisposable
             // The signature covers a secret exported from this HPKE context, then the hash of the plaintext.
             hpke.Export(AuthExportLabel, signed.Slice(0, DigestSize));
             Kdf.Sha256(data, signed.Slice(DigestSize));
-            try
-            {
-                _mldsa.Sign(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize));
-            }
-            catch (ArgumentException e)
-            {
-                // Reported like the CryptographicException caught below.
-                throw new NKeysException("Encryption failed", e);
-            }
-
+            _mldsa.Sign(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize));
             data.CopyTo(inner.AsSpan(MLDsaSignatureSize));
 
             hpke.Seal(output.AsSpan(0, HeaderSize), inner, output.AsSpan(HeaderSize));
             return output;
         }
-        catch (CryptographicException e)
+        catch (Exception e) when (IsProviderFailure(e))
         {
             throw new NKeysException("Encryption failed", e);
         }
@@ -204,23 +195,12 @@ internal sealed class XWingKey : IDisposable
             hpke.Export(AuthExportLabel, signed.Slice(0, DigestSize));
             Kdf.Sha256(plaintext, signed.Slice(DigestSize));
 
-            bool verified;
-            try
-            {
-                verified = senderMLDsa.Verify(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize));
-            }
-            catch (ArgumentException e)
-            {
-                // Reported like the CryptographicException caught below.
-                throw new NKeysException("Decryption failed", e);
-            }
-
-            if (!verified)
+            if (!senderMLDsa.Verify(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize)))
                 throw new NKeysException("Decryption failed");
 
             return plaintext.ToArray();
         }
-        catch (CryptographicException e)
+        catch (Exception e) when (IsProviderFailure(e))
         {
             throw new NKeysException("Decryption failed", e);
         }
@@ -257,7 +237,7 @@ internal sealed class XWingKey : IDisposable
         {
             return provider.ImportEncapsulationKey(publicKey.AsSpan(0, XWing.MLKemPublicKeySize));
         }
-        catch (Exception e) when (e is CryptographicException or ArgumentException)
+        catch (Exception e) when (IsProviderFailure(e))
         {
             throw new NKeysException("Not a valid curve key", e);
         }
@@ -269,7 +249,7 @@ internal sealed class XWingKey : IDisposable
         {
             return provider.ImportPublicKey(NKeysAlgorithm.MLDsa44, publicKey.AsSpan(XWing.PublicKeySize));
         }
-        catch (Exception e) when (e is CryptographicException or ArgumentException)
+        catch (Exception e) when (IsProviderFailure(e))
         {
             throw new NKeysException("Not a valid curve key", e);
         }
@@ -315,6 +295,12 @@ internal sealed class XWingKey : IDisposable
         {
         }
     }
+
+    // What a provider throws for a key or an input it cannot use, whichever provider it is. It is
+    // reported as NKeysException with the provider's exception inside. No argument of the caller
+    // reaches a provider unchecked, so an ArgumentException here is the provider's own.
+    // PlatformNotSupportedException is neither and passes through.
+    private static bool IsProviderFailure(Exception e) => e is CryptographicException or ArgumentException;
 
     private static void ThrowIfNoSha3(ISha3Provider provider)
     {

@@ -449,6 +449,44 @@ public class XWingKeyPairTest
         Assert.Equal(2, mldsa.DisposeCalls);
     }
 
+    // The ML-KEM key and the AES-GCM provider follow the rule of the ML-DSA key: CryptographicException
+    // and ArgumentException become NKeysException with the original inside, and
+    // PlatformNotSupportedException passes through.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Every_provider_failure_in_Seal_and_Open_is_reported_the_same_way(bool argument)
+    {
+        Exception error = argument ? new ArgumentException("provider") : new System.Security.Cryptography.CryptographicException("provider");
+        var platform = new PlatformNotSupportedException("provider");
+        var good = new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = BouncyCastleMLKem.Instance, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        using var peer = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, good);
+        var publicKey = peer.GetPublicKey();
+        byte[] data = [1, 2, 3];
+        var box = peer.Seal(data, publicKey);
+
+        var mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance);
+        var aes = new WrappingAesGcm(BouncyCastleAesGcm.Instance);
+        using var kp = KeyPair.FromSeed(peer.GetSeed().AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = mlkem, AesGcmProvider = aes });
+
+        void Check(Action<Exception?> set, string message, Action action)
+        {
+            set(error);
+            var ex = Assert.Throws<NKeysException>(action);
+            Assert.Same(error, ex.InnerException);
+            Assert.Equal(message, ex.Message);
+            set(platform);
+            Assert.Same(platform, Assert.Throws<PlatformNotSupportedException>(action));
+            set(null);
+        }
+
+        Check(e => mlkem.EncapsulateError = e, "Encryption failed", () => kp.Seal(data, publicKey));
+        Check(e => aes.EncryptError = e, "Encryption failed", () => kp.Seal(data, publicKey));
+        Check(e => mlkem.DecapsulateError = e, "Decryption failed", () => kp.Open(box, publicKey));
+        Check(e => aes.DecryptError = e, "Decryption failed", () => kp.Open(box, publicKey));
+        Assert.Equal(data, kp.Open(kp.Seal(data, publicKey), publicKey));
+    }
+
     [Fact]
     public void Dispose_releases_provider_keys_once()
     {

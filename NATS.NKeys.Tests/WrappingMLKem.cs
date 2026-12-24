@@ -2,9 +2,13 @@ using System;
 
 namespace NATS.NKeys.Tests;
 
-// An ML-KEM provider around another one whose keys can be made to fail when disposed.
+// An ML-KEM provider around another one whose keys can be made to fail at a chosen step.
 internal sealed class WrappingMLKem(IMLKemProvider inner) : IMLKemProvider
 {
+    public Exception? EncapsulateError { get; set; }
+
+    public Exception? DecapsulateError { get; set; }
+
     public Exception? DisposeError { get; set; }
 
     public int DisposeCalls { get; private set; }
@@ -19,9 +23,19 @@ internal sealed class WrappingMLKem(IMLKemProvider inner) : IMLKemProvider
     {
         public byte[] ExportEncapsulationKey() => key.ExportEncapsulationKey();
 
-        public void Encapsulate(Span<byte> ciphertext, Span<byte> sharedSecret) => key.Encapsulate(ciphertext, sharedSecret);
+        public void Encapsulate(Span<byte> ciphertext, Span<byte> sharedSecret)
+        {
+            if (owner.EncapsulateError != null)
+                throw owner.EncapsulateError;
+            key.Encapsulate(ciphertext, sharedSecret);
+        }
 
-        public void Decapsulate(ReadOnlySpan<byte> ciphertext, Span<byte> sharedSecret) => key.Decapsulate(ciphertext, sharedSecret);
+        public void Decapsulate(ReadOnlySpan<byte> ciphertext, Span<byte> sharedSecret)
+        {
+            if (owner.DecapsulateError != null)
+                throw owner.DecapsulateError;
+            key.Decapsulate(ciphertext, sharedSecret);
+        }
 
         public void Dispose()
         {
