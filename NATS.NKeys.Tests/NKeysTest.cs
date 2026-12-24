@@ -484,7 +484,9 @@ public class NKeysTest(ITestOutputHelper output)
         Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
     }
 
-    // The private key string of a curve key in Go nkeys is as long as its public key string.
+    // The private key string of a curve key in Go nkeys is as long as its public key string and is
+    // refused as a peer key. This checks the refusal only: what happens to the decoded bytes is
+    // not visible to a test.
     [Fact]
     public void Seal_and_Open_refuse_a_private_key_string_as_the_peer()
     {
