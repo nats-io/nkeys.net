@@ -102,6 +102,10 @@ public sealed class KeyPair : IDisposable
     /// <param name="publicKey">The public key to validate.</param>
     /// <returns><c>true</c> if the public key matches the specified prefix; otherwise, <c>false</c>.</returns>
     /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey or cannot be decoded.</exception>
+    /// <remarks>
+    /// The key bytes of a post-quantum key are not checked beyond their length. For an X-Wing key this
+    /// means the ML-KEM part is not validated here; <see cref="FromPublicKey(ReadOnlySpan{char})"/> and <see cref="Seal"/> do validate it.
+    /// </remarks>
     public static bool IsValidPublicKey(PrefixByte prefix, ReadOnlySpan<char> publicKey)
     {
         if (PqStrKey.IsPostQuantum(publicKey))
@@ -488,7 +492,7 @@ public sealed class KeyPair : IDisposable
     /// Encrypts a data payload for a specified receiver using public-key cryptography.
     /// </summary>
     /// <param name="data">The data to be encrypted.</param>
-    /// <param name="receiver">The public key of the receiver to encrypt the data for.</param>
+    /// <param name="receiver">The public key of the receiver to encrypt the data for. CR and LF in an X25519 key are ignored.</param>
     /// <returns>A byte array containing the sealed encrypted message including necessary metadata.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the data or receiver is null.</exception>
     /// <exception cref="NKeysException">Thrown if the receiver's public key is invalid.</exception>
@@ -537,9 +541,9 @@ public sealed class KeyPair : IDisposable
     /// Decrypts encrypted data using the sender's public key and the current instance's private key.
     /// </summary>
     /// <param name="input">The encrypted data to decrypt.</param>
-    /// <param name="sender">The sender's public key used for encryption.</param>
+    /// <param name="sender">The sender's public key used for encryption. CR and LF in an X25519 key are ignored.</param>
     /// <returns>The decrypted byte array of the original data.</returns>
-    /// <exception cref="NKeysException">Thrown if the input data is invalid or decryption fails.</exception>
+    /// <exception cref="NKeysException">Thrown if the input data or the sender's public key is invalid, or decryption fails.</exception>
     public byte[] Open(byte[] input, string sender)
     {
         if (_type != PrefixByte.Curve)

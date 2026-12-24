@@ -62,6 +62,8 @@ Assert.False(pair2.Verify(corrupt, signature));
 
 ## Post-quantum keys
 
+Post-quantum keys are a preview in 1.1.0-preview.1. The API can change before 1.1.0.
+
 Seeds and public keys in the post-quantum format (`SUPQ2...`, `UPQ2...`) are
 ML-DSA-44, ML-DSA-65 or ML-DSA-87 ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final))
 keys. `KeyPair.FromSeed` and `KeyPair.FromPublicKey` accept them as they do
