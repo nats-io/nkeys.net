@@ -9,7 +9,7 @@ import (
     "testing"
 )
 
-func TestXKeys(t *testing.T) {
+func loadTestData(t *testing.T) TestData {
     // Open the JSON file
     file, err := os.Open("test_data.json")
     if err != nil {
@@ -29,8 +29,72 @@ func TestXKeys(t *testing.T) {
         t.Fatalf("Failed to decode JSON: %v", err)
     }
 
+    return data
+}
+
+func TestPQSignatures(t *testing.T) {
+    data := loadTestData(t)
+    if len(data.PQSignatures) == 0 {
+        t.Fatalf("No post-quantum signatures in test data")
+    }
+
+    for _, x := range data.PQSignatures {
+        kp, err := nkeys.FromSeed([]byte(x.Seed))
+        if err != nil {
+            t.Fatalf("Can't read seed: %v", err)
+        }
+        if int(kp.Algorithm()) != x.Alg {
+            t.Fatalf("Algorithm mismatch. Expected: %v, Got: %v", x.Alg, kp.Algorithm())
+        }
+        pk, err := kp.PublicKey()
+        if err != nil {
+            t.Fatalf("Can't read public key: %v", err)
+        }
+        if pk != x.PK {
+            t.Fatalf("Public key mismatch")
+        }
+        id, err := kp.ID()
+        if err != nil {
+            t.Fatalf("Can't read ID: %v", err)
+        }
+        if id != x.ID {
+            t.Fatalf("ID mismatch. Expected: %v, Got: %v", x.ID, id)
+        }
+
+        text, err := base64.StdEncoding.DecodeString(x.Text)
+        if err != nil {
+            t.Fatalf("Can't read text: %v", err)
+        }
+        sig, err := base64.StdEncoding.DecodeString(x.Signature)
+        if err != nil {
+            t.Fatalf("Can't read signature: %v", err)
+        }
+
+        // Check the signature from the public key alone, and only under its context
+        pub, err := nkeys.FromPublicKey(x.PK)
+        if err != nil {
+            t.Fatalf("Can't read public key: %v", err)
+        }
+        if err := pub.VerifyWithContext(text, sig, x.Context); err != nil {
+            t.Fatalf("Signature does not verify: %v", err)
+        }
+        if err := pub.VerifyWithContext(text, sig, x.Context+"x"); err == nil {
+            t.Fatalf("Signature verifies under another context")
+        }
+    }
+}
+
+func TestXKeys(t *testing.T) {
+    data := loadTestData(t)
+    if len(data.XKeys) == 0 {
+        t.Fatalf("No xkeys in test data")
+    }
+    if len(data.XKeysPQ) == 0 {
+        t.Fatalf("No post-quantum xkeys in test data")
+    }
+
     // Print each struct element
-    for _, x := range data.XKeys {
+    for _, x := range append(data.XKeys, data.XKeysPQ...) {
         kp1, err := nkeys.FromCurveSeed([]byte(x.Seed1))
         if err != nil {
             t.Fatalf("Can't read seed: %v", err)

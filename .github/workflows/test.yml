@@ -48,6 +48,10 @@ jobs:
       - name: Test Core
         run: dotnet test -c Debug --no-build --logger:"console;verbosity=normal"
 
+      - name: Check Package Compatibility
+        # dotnet pack compares the public API with the baseline version set in the project file
+        run: dotnet pack NATS.NKeys -c Release -o dist
+
       - name: Test Compare Go Impl
         run: |
             cd nkTestGen

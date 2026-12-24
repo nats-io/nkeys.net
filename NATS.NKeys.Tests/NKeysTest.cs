@@ -113,18 +113,52 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void XKey_create()
     {
-        var kp = KeyPair.CreatePair(PrefixByte.Curve, new FixedRng());
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519, new FixedRng());
         Assert.Equal("SXAD4F52S2XAJTJ3TGDJ4VXQVW7TU35XJUSVKF25ZRXIWCIUK6NLANRHVY", kp.GetSeed());
         Assert.Equal("XDS6PE7IMMUA7XXUZLWQIPUCRS3J2IGXVMI3ZEOWX7LY4IMBPH2XECZM", kp.GetPublicKey());
         var exception = Assert.Throws<NKeysException>(() => kp.Sign(default, default));
         Assert.Equal("Invalid curve key operation", exception.Message);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(32)]
+    [InlineData(63)]
+    public void Sign_refuses_signature_memory_shorter_than_64_bytes(int length)
+    {
+        var pair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        var message = new ReadOnlyMemory<byte>([1, 2]);
+
+        // A slice of a longer array: nothing outside the slice may be written.
+        var buffer = new byte[128];
+        var exception = Assert.Throws<ArgumentException>(() => pair.Sign(message, buffer.AsMemory(8, length)));
+        Assert.Equal("signature", exception.ParamName);
+        Assert.Throws<ArgumentException>(() => pair.Sign(message, buffer.AsMemory(8, length), string.Empty));
+        Assert.All(buffer, b => Assert.Equal(0, b));
+
+        Assert.Throws<ArgumentException>(() => pair.Sign(message, new byte[length]));
+    }
+
+    [Fact]
+    public void Sign_writes_the_first_64_bytes_of_longer_signature_memory()
+    {
+        var pair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        var message = new ReadOnlyMemory<byte>([1, 2]);
+
+        var buffer = new byte[128];
+        pair.Sign(message, buffer.AsMemory(8, 100));
+
+        Assert.True(pair.Verify(message, buffer.AsMemory(8, 64)));
+        Assert.All(buffer.AsSpan(0, 8).ToArray(), b => Assert.Equal(0, b));
+        Assert.All(buffer.AsSpan(72).ToArray(), b => Assert.Equal(0, b));
+    }
+
     [MemberData(nameof(PrefixData))]
     [Theory]
     public void Create_key_pair(PrefixByte prefix, char initial)
     {
-        var pair = KeyPair.CreatePair(prefix);
+        var pair = KeyPair.CreatePair(prefix, NKeysAlgorithm.Ed25519);
         Assert.NotNull(pair);
         Assert.NotEmpty(pair.GetSeed());
         Assert.NotEmpty(pair.GetPublicKey());
@@ -157,7 +191,7 @@ public class NKeysTest(ITestOutputHelper output)
     {
         var rng = new FixedRng();
 
-        var pair = KeyPair.CreatePair(prefix, rng);
+        var pair = KeyPair.CreatePair(prefix, NKeysAlgorithm.Ed25519, rng);
         var seed = pair.GetSeed();
         var pub = pair.GetPublicKey();
 
@@ -180,7 +214,7 @@ public class NKeysTest(ITestOutputHelper output)
     [Theory]
     public void Create_seed_for_prefix(PrefixByte prefix, char initial)
     {
-        var kp = KeyPair.CreatePair(prefix);
+        var kp = KeyPair.CreatePair(prefix, NKeysAlgorithm.Ed25519);
         Assert.NotEmpty(kp.GetSeed());
         Assert.False(kp.GetSeed().EndsWith("=", StringComparison.Ordinal));
         Assert.Equal(initial, kp.GetPublicKey()[0]);
@@ -206,7 +240,7 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void Api()
     {
-        var kp1 = KeyPair.CreatePair(PrefixByte.User);
+        var kp1 = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
         var seed = kp1.GetSeed();
         var publicKey = kp1.GetPublicKey();
         output.WriteLine($"seed={seed}");
@@ -242,7 +276,7 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void DecodePubCurveKey_returns_exactly_32_bytes()
     {
-        var kp = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var decoded = KeyPair.DecodePubCurveKey(kp.GetPublicKey());
         Assert.Equal(32, decoded.Length);
     }
@@ -253,7 +287,7 @@ public class NKeysTest(ITestOutputHelper output)
         // Verify across several independently generated keys
         for (var i = 0; i < 10; i++)
         {
-            var kp = KeyPair.CreatePair(PrefixByte.Curve);
+            var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
             var decoded = KeyPair.DecodePubCurveKey(kp.GetPublicKey());
             Assert.Equal(32, decoded.Length);
         }
@@ -282,7 +316,7 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void DecodePubCurveKey_does_not_include_prefix_byte()
     {
-        var kp = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var publicKey = kp.GetPublicKey();
 
         // Decode the full base32 to get raw bytes including prefix and CRC
@@ -302,7 +336,7 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void DecodePubCurveKey_does_not_include_crc_bytes()
     {
-        var kp = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var publicKey = kp.GetPublicKey();
 
         // Get the raw decoded bytes
@@ -320,7 +354,7 @@ public class NKeysTest(ITestOutputHelper output)
     public void DecodePubCurveKey_round_trips_with_seal_open()
     {
         var kp1 = KeyPair.FromSeed("SXAD4F52S2XAJTJ3TGDJ4VXQVW7TU35XJUSVKF25ZRXIWCIUK6NLANRHVY".ToCharArray());
-        var kp2 = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp2 = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
 
         var message = new byte[] { 1, 2, 3, 4, 5 };
         var sealed1 = kp1.Seal(message, kp2.GetPublicKey());
@@ -332,7 +366,7 @@ public class NKeysTest(ITestOutputHelper output)
     public void DecodePubCurveKey_rejects_non_curve_key()
     {
         // A valid User public key has the same decoded length but wrong prefix
-        var kp = KeyPair.CreatePair(PrefixByte.User);
+        var kp = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
         var ex = Assert.Throws<NKeysException>(() => KeyPair.DecodePubCurveKey(kp.GetPublicKey()));
         Assert.Equal("Not a valid curve key", ex.Message);
     }
@@ -348,7 +382,7 @@ public class NKeysTest(ITestOutputHelper output)
     public void DecodePubCurveKey_rejects_too_long()
     {
         // Take a valid key and append extra base32 characters
-        var kp = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var tooLong = kp.GetPublicKey() + "AAAAAAAAAA";
         Assert.Throws<NKeysException>(() => KeyPair.DecodePubCurveKey(tooLong));
     }
@@ -362,7 +396,7 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void DecodePubCurveKey_rejects_corrupted_crc()
     {
-        var kp = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var publicKey = kp.GetPublicKey();
 
         // Corrupt a character in the middle of the key
@@ -377,20 +411,179 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void DecodePubCurveKey_rejects_invalid_base32_characters()
     {
-        var kp = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var publicKey = kp.GetPublicKey();
 
         // Replace with invalid base32 chars (lowercase, digits 0/1/8/9, symbols)
         var chars = publicKey.ToCharArray();
         chars[5] = '!';
-        Assert.Throws<ArgumentException>(() => KeyPair.DecodePubCurveKey(new string(chars)));
+        var ex = Assert.Throws<NKeysException>(() => KeyPair.DecodePubCurveKey(new string(chars)));
+        Assert.Equal("Not a valid curve key", ex.Message);
+    }
+
+    // Go nkeys v1.0.0-0 refuses each of these as the peer key of Seal and Open.
+    [Theory]
+    [InlineData("padding")]
+    [InlineData("extra-character")]
+    [InlineData("non-alphabet-character")]
+    [InlineData("lower-case")]
+    [InlineData("leading-space")]
+    [InlineData("trailing-space")]
+    public void Seal_and_Open_refuse_a_peer_key_that_is_not_canonical(string form)
+    {
+        var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var key = receiver.GetPublicKey();
+        var peer = form switch
+        {
+            "padding" => key + "=",
+            "extra-character" => key + "A",
+            "non-alphabet-character" => key.Substring(0, 5) + "!" + key.Substring(6),
+            "lower-case" => key.ToLowerInvariant(),
+            "leading-space" => " " + key,
+            _ => key + " ",
+        };
+
+        var ex = Assert.Throws<NKeysException>(() => sender.Seal([1, 2, 3], peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+
+        var sealedForSender = receiver.Seal([1, 2, 3], sender.GetPublicKey());
+        ex = Assert.Throws<NKeysException>(() => sender.Open(sealedForSender, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+    }
+
+    // Go nkeys v1.0.0-0 removes CR and LF from the peer key of Seal and Open.
+    [Theory]
+    [InlineData("inner-lf")]
+    [InlineData("trailing-crlf")]
+    [InlineData("trailing-lf")]
+    public void Seal_and_Open_ignore_line_breaks_in_a_peer_key(string form)
+    {
+        var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        string Wrap(string key) => form switch
+        {
+            "inner-lf" => key.Substring(0, 20) + "\n" + key.Substring(20),
+            "trailing-crlf" => key + "\r\n",
+            _ => key + "\n",
+        };
+
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, Wrap(receiver.GetPublicKey()));
+        Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
+        Assert.Equal(message, receiver.Open(encrypted, Wrap(sender.GetPublicKey())));
+    }
+
+    // The encodings TestCurveRejectsLowOrderX25519Keys uses in Go nkeys v1.0.0-0: u = 0, u = 1, a point
+    // of order 8 and u = p - 1. Each gives an all-zero agreement with any private key. So do the
+    // other point of order 8, u = p and u = p + 1, which are 0 and 1 again, and u = 0 with the
+    // unused top bit set.
+    [Theory]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")]
+    [InlineData("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157")]
+    [InlineData("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000080")]
+    public void Seal_and_Open_refuse_a_low_order_peer_key(string hex)
+    {
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, receiver.GetPublicKey());
+
+        var point = new byte[32];
+        for (var i = 0; i < point.Length; i++)
+            point[i] = Convert.ToByte(hex.Substring(2 * i, 2), 16);
+        var peer = EncodeRaw([(byte)PrefixByte.Curve, .. point]);
+        Assert.Equal(point, KeyPair.DecodePubCurveKey(peer));
+
+        var ex = Assert.Throws<NKeysException>(() => sender.Seal(message, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+        ex = Assert.Throws<NKeysException>(() => receiver.Open(encrypted, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+
+        // A box made under the all-zero agreement is not opened either. Its key is the same for
+        // every private key, so it can be made without one.
+        var nonce = new byte[24];
+        var key = global::NaCl.TweetNaCl.CryptoBoxBeforenm(point, new byte[32]);
+        Assert.Equal(key, global::NaCl.TweetNaCl.CryptoBoxBeforenm(point, KeyPair.DecodePubCurveKey(sender.GetPublicKey())));
+        byte[] forged = [.. Encoding.ASCII.GetBytes("xkv1"), .. nonce, .. global::NaCl.TweetNaCl.CryptoBoxAfternm(message, nonce, key)];
+        ex = Assert.Throws<NKeysException>(() => receiver.Open(forged, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+
+        // The box from the real sender still opens.
+        Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
+    }
+
+    // The private key string of a curve key in Go nkeys is as long as its public key string and is
+    // refused as a peer key. This checks the refusal only: what happens to the decoded bytes is
+    // not visible to a test.
+    [Fact]
+    public void Seal_and_Open_refuse_a_private_key_string_as_the_peer()
+    {
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, receiver.GetPublicKey());
+
+        var privateKey = new byte[32];
+        for (var i = 0; i < privateKey.Length; i++)
+            privateKey[i] = (byte)(i + 1);
+        var peer = EncodeRaw([15 << 3, .. privateKey]);
+        Assert.Equal(receiver.GetPublicKey().Length, peer.Length);
+        Assert.StartsWith("P", peer);
+
+        var ex = Assert.Throws<NKeysException>(() => sender.Seal(message, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+        ex = Assert.Throws<NKeysException>(() => receiver.Open(encrypted, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+    }
+
+    // Go nkeys v1.0.0-0 gives "cannot seal" and "cannot open" for a curve key loaded from a public key.
+    [Fact]
+    public void Seal_and_Open_need_the_private_key()
+    {
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var publicOnly = KeyPair.FromPublicKey(receiver.GetPublicKey());
+        byte[] message = [1, 2, 3];
+        var encrypted = sender.Seal(message, receiver.GetPublicKey());
+
+        Assert.Equal("No seed", Assert.Throws<NKeysException>(() => publicOnly.Seal(message, sender.GetPublicKey())).Message);
+        Assert.Equal("No seed", Assert.Throws<NKeysException>(() => publicOnly.Open(encrypted, sender.GetPublicKey())).Message);
+        Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
+    }
+
+    [Fact]
+    public void Seal_and_Open_check_for_null()
+    {
+        using var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        using var publicOnly = KeyPair.FromPublicKey(kp.GetPublicKey());
+        var key = kp.GetPublicKey();
+        var encrypted = kp.Seal([1, 2, 3], key);
+
+        foreach (var pair in new[] { kp, publicOnly })
+        {
+            Assert.Equal("data", Assert.Throws<ArgumentNullException>(() => pair.Seal(null!, key)).ParamName);
+            Assert.Equal("receiver", Assert.Throws<ArgumentNullException>(() => pair.Seal([1], null!)).ParamName);
+            Assert.Equal("input", Assert.Throws<ArgumentNullException>(() => pair.Open(null!, key)).ParamName);
+            Assert.Equal("sender", Assert.Throws<ArgumentNullException>(() => pair.Open(encrypted, null!)).ParamName);
+        }
+
+        // A signing key refuses before it looks at the arguments.
+        using var user = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        Assert.Throws<NKeysException>(() => user.Seal(null!, key));
+        Assert.Throws<NKeysException>(() => user.Open(null!, key));
     }
 
     [Fact]
     public void DecodePubCurveKey_different_keys_produce_different_results()
     {
-        var kp1 = KeyPair.CreatePair(PrefixByte.Curve);
-        var kp2 = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp1 = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var kp2 = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
 
         var decoded1 = KeyPair.DecodePubCurveKey(kp1.GetPublicKey());
         var decoded2 = KeyPair.DecodePubCurveKey(kp2.GetPublicKey());
@@ -422,8 +615,8 @@ public class NKeysTest(ITestOutputHelper output)
     {
         // Black box: if DecodePubCurveKey returns the correct raw key,
         // then encrypting for that key and decrypting must round-trip
-        var sender = KeyPair.CreatePair(PrefixByte.Curve);
-        var receiver = KeyPair.CreatePair(PrefixByte.Curve);
+        var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
 
         var payloads = new byte[][]
         {
@@ -447,8 +640,8 @@ public class NKeysTest(ITestOutputHelper output)
     public void DecodePubCurveKey_blackbox_two_parties_cross_seal()
     {
         // Black box: both parties can seal for each other and open
-        var alice = KeyPair.CreatePair(PrefixByte.Curve);
-        var bob = KeyPair.CreatePair(PrefixByte.Curve);
+        var alice = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var bob = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var message = Encoding.UTF8.GetBytes("secret message");
 
         // Alice seals for Bob
@@ -464,9 +657,9 @@ public class NKeysTest(ITestOutputHelper output)
     public void DecodePubCurveKey_blackbox_wrong_sender_fails_open()
     {
         // Black box: opening with wrong sender key must fail
-        var alice = KeyPair.CreatePair(PrefixByte.Curve);
-        var bob = KeyPair.CreatePair(PrefixByte.Curve);
-        var eve = KeyPair.CreatePair(PrefixByte.Curve);
+        var alice = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var bob = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var eve = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
 
         var sealed1 = alice.Seal(Encoding.UTF8.GetBytes("secret"), bob.GetPublicKey());
 
@@ -478,9 +671,9 @@ public class NKeysTest(ITestOutputHelper output)
     public void DecodePubCurveKey_blackbox_wrong_receiver_fails_open()
     {
         // Black box: wrong receiver cannot open
-        var alice = KeyPair.CreatePair(PrefixByte.Curve);
-        var bob = KeyPair.CreatePair(PrefixByte.Curve);
-        var eve = KeyPair.CreatePair(PrefixByte.Curve);
+        var alice = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var bob = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var eve = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
 
         var sealed1 = alice.Seal(Encoding.UTF8.GetBytes("secret"), bob.GetPublicKey());
 
@@ -491,8 +684,8 @@ public class NKeysTest(ITestOutputHelper output)
     [Fact]
     public void DecodePubCurveKey_blackbox_tampered_ciphertext_fails()
     {
-        var alice = KeyPair.CreatePair(PrefixByte.Curve);
-        var bob = KeyPair.CreatePair(PrefixByte.Curve);
+        var alice = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var bob = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
 
         var sealed1 = alice.Seal(Encoding.UTF8.GetBytes("secret"), bob.GetPublicKey());
 
@@ -506,8 +699,8 @@ public class NKeysTest(ITestOutputHelper output)
     public void DecodePubCurveKey_blackbox_each_seal_produces_different_ciphertext()
     {
         // Black box: nonce randomization means same plaintext encrypts differently
-        var alice = KeyPair.CreatePair(PrefixByte.Curve);
-        var bob = KeyPair.CreatePair(PrefixByte.Curve);
+        var alice = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
+        var bob = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var message = Encoding.UTF8.GetBytes("hello");
 
         var sealed1 = alice.Seal(message, bob.GetPublicKey());
@@ -527,7 +720,7 @@ public class NKeysTest(ITestOutputHelper output)
     [InlineData(43)]
     public void Open_rejects_short_input(int length)
     {
-        var kp = KeyPair.CreatePair(PrefixByte.Curve);
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.X25519);
         var input = new byte[length];
 
         // Fill with valid version header if long enough
@@ -553,5 +746,138 @@ public class NKeysTest(ITestOutputHelper output)
 
         Assert.Throws<NKeysException>(() => pair.GetSeed());
         Assert.Throws<NKeysException>(() => pair.Sign(default, default));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("A")]
+    [InlineData("AA")]
+    [InlineData("AAAA")]
+    public void Too_short_input_is_refused(string text)
+    {
+        // Fewer bytes than a prefix and the CRC16.
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(text));
+        Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+    }
+
+    [Fact]
+    public void Whitespace_only_input_is_refused()
+    {
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(" \n"));
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(" \n"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(31)]
+    [InlineData(33)]
+    public void Public_key_of_the_wrong_length_is_refused(int length)
+    {
+        var key = new byte[length];
+        for (var i = 0; i < length; i++)
+        {
+            key[i] = (byte)(i + 1);
+        }
+
+        var text = EncodeRaw([(byte)PrefixByte.User, .. key]);
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+        Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+    }
+
+    [Theory]
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000080")]
+    [InlineData("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05")]
+    [InlineData("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")]
+    [InlineData("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    [InlineData("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")]
+    public void Small_order_public_key_is_refused(string hex)
+    {
+        var key = new byte[32];
+        for (var i = 0; i < key.Length; i++)
+        {
+            key[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        }
+
+        var text = EncodeRaw([(byte)PrefixByte.User, .. key]);
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+        Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+
+        // The rule is for Ed25519 keys. A curve key is not a point on that curve.
+        using var curve = KeyPair.FromPublicKey(EncodeRaw([(byte)PrefixByte.Curve, .. key]));
+        Assert.Equal(PrefixByte.Curve, curve.Prefix);
+    }
+
+    [Fact]
+    public void Text_that_is_not_canonical_base32_is_refused()
+    {
+        using var pair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
+        var publicKey = pair.GetPublicKey();
+        var seed = pair.GetSeed();
+
+        foreach (var text in new[] { publicKey + "=", publicKey.Insert(8, "="), publicKey + "A", publicKey + "7", publicKey.ToLowerInvariant() })
+        {
+            Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text));
+            Assert.Throws<NKeysException>(() => KeyPair.IsValidPublicKey(PrefixByte.User, text));
+        }
+
+        // A seed is 36 bytes in 58 characters, so the last character carries two unused bits.
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        var last = alphabet.IndexOf(seed[seed.Length - 1]);
+        Assert.Equal(0, last & 3);
+        var trailingBits = seed.Substring(0, seed.Length - 1) + alphabet[last | 1];
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(trailingBits));
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(seed + "="));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(7)]
+    public void Seed_with_bits_set_below_the_role_is_refused(int bits)
+    {
+        var raw = new byte[34];
+        raw[0] = (byte)((18 << 3) | ((byte)PrefixByte.User >> 5));
+        raw[1] = (byte)((((byte)PrefixByte.User & 31) << 3) | bits);
+        for (var i = 2; i < raw.Length; i++)
+        {
+            raw[i] = (byte)i;
+        }
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(EncodeRaw(raw)));
+
+        raw[1] = (byte)(((byte)PrefixByte.User & 31) << 3);
+        using var pair = KeyPair.FromSeed(EncodeRaw(raw));
+        Assert.Equal(PrefixByte.User, pair.Prefix);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(33)]
+    public void Short_seed_with_a_valid_checksum_is_refused(int length)
+    {
+        // A seed prefix, then too few bytes, with the CRC16 a decoder checks first.
+        var data = new byte[length];
+        data[0] = 18 << 3;
+
+        Assert.Throws<NKeysException>(() => KeyPair.FromSeed(EncodeRaw(data)));
+    }
+
+    // Base32 of the bytes followed by their CRC16, with none of the checks an encoder makes.
+    private static string EncodeRaw(byte[] data)
+    {
+        var raw = new byte[data.Length + 2];
+        data.CopyTo(raw, 0);
+        var crc = NATS.NKeys.Internal.Crc16.Checksum(raw.AsSpan(0, data.Length));
+        raw[data.Length] = (byte)crc;
+        raw[data.Length + 1] = (byte)(crc >> 8);
+        var chars = new char[Base32.GetEncodedLength(raw)];
+        return new string(chars, 0, Base32.ToBase32(raw, chars));
     }
 }

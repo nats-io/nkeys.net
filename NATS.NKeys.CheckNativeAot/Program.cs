@@ -18,6 +18,7 @@ foreach (var p in GetPrefixData())
 
 Public_key_from_seed();
 Api();
+Post_quantum();
 
 stopwatch.Stop();
 
@@ -38,7 +39,7 @@ void Create_key_pair(PrefixByte prefix, char initial)
 {
     Console.Write($"Create_key_pair ({prefix}, {initial}) ");
 
-    var pair = KeyPair.CreatePair(prefix);
+    var pair = KeyPair.CreatePair(prefix, NKeysAlgorithm.Ed25519);
     Assert.NotNull(pair);
     Assert.NotEmpty(pair.GetSeed());
     Assert.NotEmpty(pair.GetPublicKey());
@@ -59,7 +60,7 @@ void Create_seed_for_prefix(PrefixByte prefix, char initial)
 {
     Console.Write($"Create_seed_for_prefix ({prefix}, {initial}) ");
 
-    var kp = KeyPair.CreatePair(prefix);
+    var kp = KeyPair.CreatePair(prefix, NKeysAlgorithm.Ed25519);
     Assert.NotEmpty(kp.GetSeed());
     Assert.False(kp.GetSeed().EndsWith("=", StringComparison.Ordinal));
     Assert.Equal(initial, kp.GetPublicKey()[0]);
@@ -74,7 +75,7 @@ void Api()
     // Create a key pair
     {
         // Create a new key pair for a user
-        var keyPair = KeyPair.CreatePair(PrefixByte.User);
+        var keyPair = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.Ed25519);
 
         // Get the seed
         // Output example (your seed will be different):
@@ -131,6 +132,35 @@ void Public_key_from_seed()
 
     kp = KeyPair.FromSeed("SUAGDLNBWI2SGHDRYBHD63NH5FGZSVJUW2J7GAJZXWANQFLDW6G5SXZESU".ToCharArray());
     Assert.Equal("UBICBTHDKQRB4LIYA6BMIJ7EA2G7YS7FIWMMVKZJE6M3HS5IVCOLKDY2", kp.GetPublicKey());
+
+    Console.WriteLine("[OK]");
+}
+
+void Post_quantum()
+{
+    Console.Write("Post_quantum ");
+
+    if (!PlatformMLDsa.Instance.IsSupported || !PlatformMLKem.Instance.IsSupported)
+    {
+        Console.WriteLine("[SKIP: no ML-DSA or ML-KEM on this platform]");
+        return;
+    }
+
+    // Seed and ID from the Go nkeys test vectors (ml-dsa-44-user)
+    var user = KeyPair.FromSeed("SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR2");
+    Assert.Equal("UPQ2RSQ2A4EXFRD4A5SX6TABRQH7HDU5QEANGPMO5VNKNLFGAX64RPJW2JBQ", user.GetId());
+
+    var message = new ReadOnlyMemory<byte>([42, 43, 44]);
+    var signature = new byte[user.SignatureSize];
+    user.Sign(message, signature, NKeysContexts.ClientAuthNonceV1);
+    var verifier = KeyPair.FromPublicKey(user.GetPublicKey());
+    Assert.True(verifier.Verify(message, signature, NKeysContexts.ClientAuthNonceV1));
+    Assert.False(verifier.Verify(message, signature));
+
+    var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44);
+    var receiver = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44);
+    var opened = receiver.Open(sender.Seal(message.ToArray(), receiver.GetPublicKey()), sender.GetPublicKey());
+    Assert.True(opened.AsSpan().SequenceEqual(message.Span));
 
     Console.WriteLine("[OK]");
 }
