@@ -134,19 +134,21 @@ internal sealed class XWingKey : IDisposable
         {
             Version.CopyTo(output, 0);
             var recipientKem = ImportEncapsulationKey(_mlkemProvider, recipientKey);
-            bool encapsulated;
+            var encapsulated = false;
             try
             {
                 var recipientX25519 = recipientKey.AsSpan(XWing.MLKemPublicKeySize, XWing.X25519Size);
                 encapsulated = XWing.TryEncapsulate(_sha3Provider, recipientKem, recipientX25519, output.AsSpan(VersionSize, XWing.EncSize), sharedSecret);
             }
-            catch
+            finally
             {
-                DisposeAfterFailure(recipientKem);
-                throw;
+                // A key that was refused has failed the call, like one that threw.
+                if (encapsulated)
+                    recipientKem.Dispose();
+                else
+                    DisposeAfterFailure(recipientKem);
             }
 
-            recipientKem.Dispose();
             if (!encapsulated)
                 throw new NKeysException("Not a valid curve key");
 
@@ -183,16 +185,16 @@ internal sealed class XWingKey : IDisposable
 
         var senderKey = DecodePeer(sender, out var senderDigest);
 
-        // The whole sender key is checked before anything is decrypted, the ML-KEM part included.
-        ImportEncapsulationKey(_mlkemProvider, senderKey).Dispose();
-        var senderMLDsa = ImportMLDsaPublicKey(_mldsaProvider, senderKey);
-        var failed = true;
-
         Span<byte> sharedSecret = stackalloc byte[XWing.SharedSecretSize];
         Span<byte> signed = stackalloc byte[2 * DigestSize];
         var inner = new byte[input.Length - HeaderSize - Hpke.TagSize];
+        IMLDsaKey? senderMLDsa = null;
         try
         {
+            // The whole sender key is checked before anything is decrypted, the ML-KEM part included.
+            ImportEncapsulationKey(_mlkemProvider, senderKey).Dispose();
+            senderMLDsa = ImportMLDsaPublicKey(_mldsaProvider, senderKey);
+
             var enc = input.Slice(VersionSize, XWing.EncSize);
             var x25519Public = PublicKey.AsSpan(XWing.MLKemPublicKeySize, XWing.X25519Size);
             if (!XWing.TryDecapsulate(_sha3Provider, _mlkem, _x25519Secret, x25519Public, enc, sharedSecret))
@@ -210,7 +212,11 @@ internal sealed class XWingKey : IDisposable
                 throw new NKeysException("Decryption failed");
 
             var opened = plaintext.ToArray();
-            failed = false;
+
+            // The call has succeeded, so a failure of Dispose is reported like any other.
+            var verified = senderMLDsa;
+            senderMLDsa = null;
+            verified.Dispose();
             return opened;
         }
         catch (Exception e) when (IsProviderFailure(e))
@@ -222,10 +228,8 @@ internal sealed class XWingKey : IDisposable
             Kdf.Zero(sharedSecret);
             Kdf.Zero(signed);
             Kdf.Zero(inner);
-            if (failed)
+            if (senderMLDsa != null)
                 DisposeAfterFailure(senderMLDsa);
-            else
-                senderMLDsa.Dispose();
         }
     }
 

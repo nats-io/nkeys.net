@@ -479,6 +479,13 @@ public class XWingKeyPairTest
         // With nothing else wrong the failure of Dispose is the one there is to report.
         mldsa.VerifyError = null;
         Assert.Same(dispose, Assert.Throws<InvalidOperationException>(() => opener.Open(box, publicKey)));
+
+        // What a provider throws from Dispose for a failure is reported like its other failures.
+        var cryptographic = new System.Security.Cryptography.CryptographicException("dispose");
+        mldsa.DisposeError = cryptographic;
+        var disposeCalls = mldsa.DisposeCalls;
+        Assert.Same(cryptographic, Assert.Throws<NKeysException>(() => opener.Open(box, publicKey)).InnerException);
+        Assert.Equal(disposeCalls + 1, mldsa.DisposeCalls);
         mldsa.DisposeError = null;
         Assert.Equal(data, opener.Open(box, publicKey));
         opener.Dispose();
@@ -497,7 +504,22 @@ public class XWingKeyPairTest
 
         mlkem.EncapsulateError = null;
         Assert.Same(dispose, Assert.Throws<InvalidOperationException>(() => sealer.Seal(data, publicKey)));
+
+        // A recipient key that is refused without an exception has failed the call as well.
+        var raw = Internal.PqStrKey.DecodePublicKey(publicKey.AsSpan(), out _, out _);
+        Array.Clear(raw, 1184, 32);
+        var refused = Internal.PqStrKey.EncodePublicKey(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, raw);
+        var refusedCalls = mlkem.DisposeCalls;
+        Assert.Equal("Not a valid curve key", Assert.Throws<NKeysException>(() => sealer.Seal(data, refused)).Message);
+        Assert.Equal(refusedCalls + 1, mlkem.DisposeCalls);
+
+        // The sender's ML-KEM part is imported by Open only to be checked.
+        var kemOpener = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance });
+        mlkem.DisposeError = new System.Security.Cryptography.CryptographicException("dispose");
+        Assert.Same(mlkem.DisposeError, Assert.Throws<NKeysException>(() => kemOpener.Open(box, publicKey)).InnerException);
         mlkem.DisposeError = null;
+        Assert.Equal(data, kemOpener.Open(box, publicKey));
+        kemOpener.Dispose();
         Assert.Equal(data, peer.Open(sealer.Seal(data, publicKey), publicKey));
         sealer.Dispose();
     }
