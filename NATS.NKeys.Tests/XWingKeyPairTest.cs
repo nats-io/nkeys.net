@@ -449,6 +449,59 @@ public class XWingKeyPairTest
         Assert.Equal(2, mldsa.DisposeCalls);
     }
 
+    // Seal imports the recipient's ML-KEM key and Open the sender's ML-DSA key for the one call.
+    // Such a key is disposed whatever happens, and a failure of its Dispose does not take the
+    // place of the failure of the call.
+    [Fact]
+    public void A_key_made_for_one_call_does_not_hide_the_failure_of_the_call()
+    {
+        var good = new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = BouncyCastleMLKem.Instance, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        using var peer = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, good);
+        var seed = peer.GetSeed();
+        var publicKey = peer.GetPublicKey();
+        byte[] data = [1, 2, 3];
+        var box = peer.Seal(data, publicKey);
+        var dispose = new InvalidOperationException("dispose");
+        Exception[] failures = [new ArgumentException("provider"), new System.Security.Cryptography.CryptographicException("provider"), new PlatformNotSupportedException("provider")];
+
+        var mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged);
+        var opener = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = BouncyCastleMLKem.Instance, AesGcmProvider = BouncyCastleAesGcm.Instance });
+        mldsa.DisposeError = dispose;
+        foreach (var failure in failures)
+        {
+            mldsa.VerifyError = failure;
+            var calls = mldsa.DisposeCalls;
+            var ex = Assert.ThrowsAny<Exception>(() => opener.Open(box, publicKey));
+            Assert.Same(failure, failure is PlatformNotSupportedException ? ex : Assert.IsType<NKeysException>(ex).InnerException);
+            Assert.Equal(calls + 1, mldsa.DisposeCalls);
+        }
+
+        // With nothing else wrong the failure of Dispose is the one there is to report.
+        mldsa.VerifyError = null;
+        Assert.Same(dispose, Assert.Throws<InvalidOperationException>(() => opener.Open(box, publicKey)));
+        mldsa.DisposeError = null;
+        Assert.Equal(data, opener.Open(box, publicKey));
+        opener.Dispose();
+
+        var mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance);
+        var sealer = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance });
+        mlkem.DisposeError = dispose;
+        foreach (var failure in failures)
+        {
+            mlkem.EncapsulateError = failure;
+            var calls = mlkem.DisposeCalls;
+            var ex = Assert.ThrowsAny<Exception>(() => sealer.Seal(data, publicKey));
+            Assert.Same(failure, failure is PlatformNotSupportedException ? ex : Assert.IsType<NKeysException>(ex).InnerException);
+            Assert.Equal(calls + 1, mlkem.DisposeCalls);
+        }
+
+        mlkem.EncapsulateError = null;
+        Assert.Same(dispose, Assert.Throws<InvalidOperationException>(() => sealer.Seal(data, publicKey)));
+        mlkem.DisposeError = null;
+        Assert.Equal(data, peer.Open(sealer.Seal(data, publicKey), publicKey));
+        sealer.Dispose();
+    }
+
     // The ML-KEM key and the AES-GCM provider follow the rule of the ML-DSA key: CryptographicException
     // and ArgumentException become NKeysException with the original inside, and
     // PlatformNotSupportedException passes through.
