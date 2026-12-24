@@ -42,6 +42,23 @@ internal static class KeyStrings
         return false;
     }
 
+    /// <summary>
+    /// Role and algorithm from the header of a public key or ID, whatever the length of the payload.
+    /// False for a seed, a private key and anything that does not decode.
+    /// </summary>
+    public static bool TryClassifyHeader(ReadOnlySpan<char> text, out PrefixByte prefix, out NKeysAlgorithm algorithm)
+    {
+        if (PqStrKey.TryClassify(text, out prefix, out algorithm, out _, out _)
+            || TryDecodeClassical(text, out prefix, out algorithm, out _, out _))
+        {
+            return true;
+        }
+
+        prefix = default;
+        algorithm = default;
+        return false;
+    }
+
     /// <summary>True for an Ed25519 or X25519 public key, or a post-quantum hash ID.</summary>
     public static bool IsValidId(ReadOnlySpan<char> text, out PrefixByte prefix)
     {

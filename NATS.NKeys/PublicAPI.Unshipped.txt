@@ -83,6 +83,7 @@ NATS.NKeys.PlatformAesGcm.IsSupported.get -> bool
 static readonly NATS.NKeys.PlatformAesGcm.Instance -> NATS.NKeys.PlatformAesGcm!
 static NATS.NKeys.KeyPair.IsValidId(NATS.NKeys.PrefixByte prefix, System.ReadOnlySpan<char> id) -> bool
 static NATS.NKeys.KeyPair.TryGetId(System.ReadOnlySpan<char> publicKey, out string! id) -> bool
+static NATS.NKeys.KeyPair.TryGetKeyHeader(System.ReadOnlySpan<char> key, out NATS.NKeys.PrefixByte prefix, out NATS.NKeys.NKeysAlgorithm algorithm) -> bool
 static NATS.NKeys.KeyPair.TryGetKeyInfo(System.ReadOnlySpan<char> key, out NATS.NKeys.PrefixByte prefix, out NATS.NKeys.NKeysAlgorithm algorithm) -> bool
 static NATS.NKeys.KeyPair.TryGetSeedInfo(System.ReadOnlySpan<char> encodedSeed, out NATS.NKeys.PrefixByte prefix, out NATS.NKeys.NKeysAlgorithm algorithm) -> bool
 NATS.NKeys.DefaultSha3

@@ -140,6 +140,26 @@ public sealed class KeyPair : IDisposable
         KeyStrings.TryClassify(key, out prefix, out algorithm);
 
     /// <summary>
+    /// Reads the role and algorithm of an encoded public key or key ID from its header alone.
+    /// </summary>
+    /// <param name="key">An encoded public key or key ID. Whitespace is not trimmed.</param>
+    /// <param name="prefix">The role the header names.</param>
+    /// <param name="algorithm">The algorithm the header names.</param>
+    /// <returns>
+    /// <c>true</c> if the text has a valid encoding and checksum and the header of a public key or key ID;
+    /// otherwise, <c>false</c>. A seed or a private key gives <c>false</c>.
+    /// </returns>
+    /// <remarks>
+    /// This classifies a string, it does not validate it: neither the payload length nor the key bytes
+    /// are checked, so <c>true</c> does not mean the text is a key. It answers what kind of key a string
+    /// claims to be, as <c>Prefix</c> and <c>Algorithm</c> do in Go nkeys. Use <see cref="TryGetKeyInfo"/>
+    /// to have the length checked as well, and <see cref="IsValidPublicKey"/>, <see cref="IsValidId"/> or
+    /// <see cref="TryGetId"/> to validate a key.
+    /// </remarks>
+    public static bool TryGetKeyHeader(ReadOnlySpan<char> key, out PrefixByte prefix, out NKeysAlgorithm algorithm) =>
+        KeyStrings.TryClassifyHeader(key, out prefix, out algorithm);
+
+    /// <summary>
     /// Checks that the text is a valid key ID for the given role: an Ed25519 or X25519 public key,
     /// or the hash ID of a post-quantum public key.
     /// </summary>

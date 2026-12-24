@@ -252,12 +252,16 @@ public class PqStrKeyTest
             Assert.Equal(role, seedRole);
             Assert.Equal(algorithm, seedAlgorithm);
             Assert.False(KeyPair.TryGetKeyInfo(valid.AsSpan(), out _, out _), name);
+            Assert.False(KeyPair.TryGetKeyHeader(valid.AsSpan(), out _, out _), name);
         }
         else
         {
             Assert.True(KeyPair.TryGetKeyInfo(valid.AsSpan(), out var gotRole, out var gotAlgorithm), name);
             Assert.Equal(role, gotRole);
             Assert.Equal(algorithm, gotAlgorithm);
+            Assert.True(KeyPair.TryGetKeyHeader(valid.AsSpan(), out var headerRole, out var headerAlgorithm), name);
+            Assert.Equal(role, headerRole);
+            Assert.Equal(algorithm, headerAlgorithm);
             Assert.Equal(kind == "key", KeyPair.TryGetId(valid.AsSpan(), out _));
             Assert.Equal(kind == "key", KeyPair.IsValidPublicKey(role, valid.AsSpan()));
             Assert.Equal(kind == "id" || algorithm is NKeysAlgorithm.Ed25519 or NKeysAlgorithm.X25519, KeyPair.IsValidId(role, valid.AsSpan()));
@@ -287,6 +291,15 @@ public class PqStrKeyTest
             Assert.False(KeyPair.TryGetKeyInfo(text.AsSpan(), out var gotRole, out var gotAlgorithm), label);
             Assert.Equal(default, gotRole);
             Assert.Equal(NKeysAlgorithm.Unknown, gotAlgorithm);
+
+            // The header alone still names the role and algorithm of a key or an ID, as Prefix and
+            // Algorithm do in Go nkeys v1.0.0-0, unless the text is longer than any key can be.
+            // A seed of the wrong length has no role there either.
+            var classified = kind != "seed" && text.Length <= PqStrKey.MaxEncodedKeyLength;
+            Assert.Equal(classified, KeyPair.TryGetKeyHeader(text.AsSpan(), out var headerRole, out var headerAlgorithm));
+            Assert.Equal(classified ? role : default, headerRole);
+            Assert.Equal(classified ? algorithm : NKeysAlgorithm.Unknown, headerAlgorithm);
+
             Assert.False(KeyPair.TryGetSeedInfo(text.AsSpan(), out _, out _), label);
             Assert.False(KeyPair.TryGetId(text.AsSpan(), out _), label);
             Assert.False(KeyPair.IsValidId(role, text.AsSpan()), label);
