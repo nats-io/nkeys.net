@@ -6,6 +6,10 @@ namespace NATS.NKeys;
 /// AES-256-GCM for the X-Wing curve key message format.
 /// The default is <see cref="PlatformAesGcm"/>, which needs .NET 8 or later; on .NET Standard 2.0 one must be set in <see cref="NKeysOptions"/> to seal or open a message.
 /// </summary>
+/// <remarks>
+/// An implementation must not keep the key, nonce or plaintext spans it is given past the call: the caller
+/// clears those buffers when the call returns.
+/// </remarks>
 public interface IAesGcmProvider
 {
     /// <summary>
