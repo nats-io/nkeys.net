@@ -85,16 +85,12 @@ internal sealed class XWingKey : IDisposable
         }
         catch (Exception e) when (e is CryptographicException or ArgumentException)
         {
-            mlkem?.Dispose();
-            mldsa?.Dispose();
-            Kdf.Zero(x25519Secret);
+            Release(x25519Secret, mlkem, mldsa);
             throw new NKeysException("Could not create the key pair", e);
         }
         catch
         {
-            mlkem?.Dispose();
-            mldsa?.Dispose();
-            Kdf.Zero(x25519Secret);
+            Release(x25519Secret, mlkem, mldsa);
             throw;
         }
         finally
@@ -109,14 +105,15 @@ internal sealed class XWingKey : IDisposable
     public static XWingKey FromPublicKey(byte[] publicKey, NKeysOptions options)
     {
         var mlkem = ImportEncapsulationKey(options.MLKemProvider, publicKey);
+        IMLDsaKey? mldsa = null;
         try
         {
-            var mldsa = ImportMLDsaPublicKey(options.MLDsaProvider, publicKey);
+            mldsa = ImportMLDsaPublicKey(options.MLDsaProvider, publicKey);
             return new XWingKey(options, mlkem, mldsa, Array.Empty<byte>(), publicKey);
         }
         catch
         {
-            mlkem.Dispose();
+            Release(null, mlkem, mldsa);
             throw;
         }
     }
@@ -217,9 +214,7 @@ internal sealed class XWingKey : IDisposable
     public void Dispose()
     {
         _disposed = true;
-        Kdf.Zero(_x25519Secret);
-        _mlkem.Dispose();
-        _mldsa.Dispose();
+        Release(_x25519Secret, _mlkem, _mldsa);
     }
 
     private static byte[] DecodePeer(string key, out byte[] digest)
@@ -256,6 +251,27 @@ internal sealed class XWingKey : IDisposable
         catch (Exception e) when (e is CryptographicException or ArgumentException)
         {
             throw new NKeysException("Not a valid curve key", e);
+        }
+    }
+
+    // Clears the X25519 secret and disposes both provider keys. Every step runs even if a
+    // provider key throws from Dispose; the first such exception is thrown after the last step.
+    private static void Release(byte[]? x25519Secret, IMLKemKey? mlkem, IMLDsaKey? mldsa)
+    {
+        try
+        {
+            Kdf.Zero(x25519Secret);
+        }
+        finally
+        {
+            try
+            {
+                mlkem?.Dispose();
+            }
+            finally
+            {
+                mldsa?.Dispose();
+            }
         }
     }
 

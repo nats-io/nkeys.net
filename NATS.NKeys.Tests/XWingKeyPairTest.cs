@@ -322,6 +322,47 @@ public class XWingKeyPairTest
     }
 
     [Fact]
+    public void Every_provider_key_is_disposed_when_one_of_them_fails()
+    {
+        var failure = new InvalidOperationException("dispose");
+
+        // Dispose of the key pair: the ML-KEM key throws, the ML-DSA key is still disposed.
+        var mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance) { DisposeError = failure };
+        var mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged);
+        var options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        var kp = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        var seed = kp.GetSeed();
+        var publicKey = kp.GetPublicKey();
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => kp.Dispose()));
+        Assert.Equal(1, mlkem.DisposeCalls);
+        Assert.Equal(1, mldsa.DisposeCalls);
+        Assert.Throws<ObjectDisposedException>(() => kp.GetSeed());
+
+        // The same for a key that fails while it is being made, from a seed and from a public key.
+        mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance) { DisposeError = failure };
+        mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged) { ExportError = new NotSupportedException("export") };
+        options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => KeyPair.FromSeed(seed.AsSpan(), options)));
+        Assert.Equal(1, mlkem.DisposeCalls);
+        Assert.Equal(1, mldsa.DisposeCalls);
+
+        mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance) { DisposeError = failure };
+        mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged) { ImportPublicKeyError = new NotSupportedException("import") };
+        options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => KeyPair.FromPublicKey(publicKey.AsSpan(), options)));
+        Assert.Equal(1, mlkem.DisposeCalls);
+
+        // And the other way round: the ML-DSA key throws last and nothing is skipped.
+        mlkem = new WrappingMLKem(BouncyCastleMLKem.Instance);
+        mldsa = new WrappingMLDsa(BouncyCastleMLDsa.Hedged) { DisposeError = failure };
+        options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        var other = KeyPair.FromSeed(seed.AsSpan(), options);
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => other.Dispose()));
+        Assert.Equal(1, mlkem.DisposeCalls);
+        Assert.Equal(1, mldsa.DisposeCalls);
+    }
+
+    [Fact]
     public void Managed_keccak_matches_known_answers()
     {
         var digest = new byte[32];
