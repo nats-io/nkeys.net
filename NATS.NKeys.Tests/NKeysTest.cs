@@ -471,7 +471,16 @@ public class NKeysTest(ITestOutputHelper output)
         ex = Assert.Throws<NKeysException>(() => receiver.Open(encrypted, peer));
         Assert.Equal("Not a valid curve key", ex.Message);
 
-        // A box made under the all-zero agreement is not opened either.
+        // A box made under the all-zero agreement is not opened either. Its key is the same for
+        // every private key, so it can be made without one.
+        var nonce = new byte[24];
+        var key = global::NaCl.TweetNaCl.CryptoBoxBeforenm(point, new byte[32]);
+        Assert.Equal(key, global::NaCl.TweetNaCl.CryptoBoxBeforenm(point, KeyPair.DecodePubCurveKey(sender.GetPublicKey())));
+        byte[] forged = [.. Encoding.ASCII.GetBytes("xkv1"), .. nonce, .. global::NaCl.TweetNaCl.CryptoBoxAfternm(message, nonce, key)];
+        ex = Assert.Throws<NKeysException>(() => receiver.Open(forged, peer));
+        Assert.Equal("Not a valid curve key", ex.Message);
+
+        // The box from the real sender still opens.
         Assert.Equal(message, receiver.Open(encrypted, sender.GetPublicKey()));
     }
 

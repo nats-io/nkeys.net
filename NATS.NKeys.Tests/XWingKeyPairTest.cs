@@ -644,8 +644,13 @@ public class XWingKeyPairTest
             return;
         }
 
-        Assert.Equal(refused, Assert.Throws<ArgumentException>(() => PlatformAesGcm.Instance.Encrypt(key, nonce, plaintext, ciphertext, tag, aad)).ParamName);
-        Assert.Equal(refused, Assert.Throws<ArgumentException>(() => PlatformAesGcm.Instance.Decrypt(key, nonce, ciphertext, tag, opened, aad)).ParamName);
+        // The runtime refuses some of these sizes itself. The message shows the refusal is the provider's.
+        var ex = Assert.Throws<ArgumentException>(() => PlatformAesGcm.Instance.Encrypt(key, nonce, plaintext, ciphertext, tag, aad));
+        Assert.Equal(refused, ex.ParamName);
+        Assert.StartsWith($"The {refused} must be ", ex.Message);
+        ex = Assert.Throws<ArgumentException>(() => PlatformAesGcm.Instance.Decrypt(key, nonce, ciphertext, tag, opened, aad));
+        Assert.Equal(refused, ex.ParamName);
+        Assert.StartsWith($"The {refused} must be ", ex.Message);
     }
 #endif
 
