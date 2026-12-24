@@ -125,11 +125,17 @@ public sealed class KeyPair : IDisposable
     /// <summary>
     /// Reads the role and algorithm of an encoded public key or key ID from its header.
     /// </summary>
-    /// <param name="key">An encoded public key or key ID.</param>
+    /// <param name="key">An encoded public key or key ID. Whitespace is not trimmed.</param>
     /// <param name="prefix">The role of the key.</param>
     /// <param name="algorithm">The algorithm of the key.</param>
-    /// <returns><c>true</c> if the text has a valid encoding and a public key header; otherwise, <c>false</c>.</returns>
-    /// <remarks>The payload length is not checked. Use <see cref="IsValidId"/> or <see cref="TryGetId"/> to validate.</remarks>
+    /// <returns>
+    /// <c>true</c> if the text has a valid encoding, a public key or key ID header, and a payload of the length
+    /// that header calls for; otherwise, <c>false</c>.
+    /// </returns>
+    /// <remarks>
+    /// The key bytes are not checked. Use <see cref="IsValidPublicKey"/>, <see cref="IsValidId"/> or
+    /// <see cref="TryGetId"/> to validate a key.
+    /// </remarks>
     public static bool TryGetKeyInfo(ReadOnlySpan<char> key, out PrefixByte prefix, out NKeysAlgorithm algorithm) =>
         KeyStrings.TryClassify(key, out prefix, out algorithm);
 

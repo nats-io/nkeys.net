@@ -211,12 +211,89 @@ public class PqStrKeyTest
         Assert.False(KeyPair.TryGetId(EncodeClassical(PrefixByte.User, smallOrder).AsSpan(), out _));
         Assert.True(KeyPair.IsValidId(PrefixByte.Curve, EncodeClassical(PrefixByte.Curve, smallOrder).AsSpan()));
 
-        // The header classifies; the length is checked by the validity functions only.
-        var shortKey = EncodeClassical(PrefixByte.Account, new byte[16]);
-        Assert.True(KeyPair.TryGetKeyInfo(shortKey.AsSpan(), out var role, out var algorithm));
-        Assert.Equal(PrefixByte.Account, role);
+        // The header classifies and the length must fit it; the key bytes are for the validity functions.
+        Assert.True(KeyPair.TryGetKeyInfo(EncodeClassical(PrefixByte.User, smallOrder).AsSpan(), out var role, out var algorithm));
+        Assert.Equal(PrefixByte.User, role);
         Assert.Equal(NKeysAlgorithm.Ed25519, algorithm);
+
+        var shortKey = EncodeClassical(PrefixByte.Account, new byte[16]);
+        Assert.False(KeyPair.TryGetKeyInfo(shortKey.AsSpan(), out _, out _));
         Assert.False(KeyPair.IsValidId(PrefixByte.Account, shortKey.AsSpan()));
+    }
+
+    // A key string can carry extra bytes and still pass the CRC16: when its two CRC bytes are
+    // equal, the same string with five zero bytes appended has a valid CRC16 again. Every helper
+    // refuses a payload that is not the length the header calls for, as Go nkeys v1.0.0-0 does
+    // (Inspect, IsValidPublicKey, IsValidID, IDFromPublicKey, FromPublicKey, DecodeSeed).
+    [Theory]
+    [InlineData("ed25519 public key", PrefixByte.User, NKeysAlgorithm.Ed25519, "key", 32)]
+    [InlineData("x25519 public key", PrefixByte.Curve, NKeysAlgorithm.X25519, "key", 32)]
+    [InlineData("ml-dsa-44 public key", PrefixByte.User, NKeysAlgorithm.MLDsa44, "key", 1312)]
+    [InlineData("ml-dsa-65 public key", PrefixByte.Account, NKeysAlgorithm.MLDsa65, "key", 1952)]
+    [InlineData("ml-dsa-87 public key", PrefixByte.Operator, NKeysAlgorithm.MLDsa87, "key", 2592)]
+    [InlineData("x-wing public key", PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, "key", 2528)]
+    [InlineData("ml-dsa-44 id", PrefixByte.User, NKeysAlgorithm.MLDsa44, "id", 32)]
+    [InlineData("ml-dsa-65 id", PrefixByte.Account, NKeysAlgorithm.MLDsa65, "id", 48)]
+    [InlineData("ml-dsa-87 id", PrefixByte.Operator, NKeysAlgorithm.MLDsa87, "id", 64)]
+    [InlineData("x-wing id", PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, "id", 32)]
+    [InlineData("ed25519 seed", PrefixByte.User, NKeysAlgorithm.Ed25519, "seed", 32)]
+    [InlineData("x25519 seed", PrefixByte.Curve, NKeysAlgorithm.X25519, "seed", 32)]
+    [InlineData("ml-dsa-44 seed", PrefixByte.User, NKeysAlgorithm.MLDsa44, "seed", 32)]
+    [InlineData("ml-dsa-87 seed", PrefixByte.Operator, NKeysAlgorithm.MLDsa87, "seed", 32)]
+    [InlineData("x-wing seed", PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, "seed", 32)]
+    public void Payload_length_is_checked_for_the_header(string name, PrefixByte role, NKeysAlgorithm algorithm, string kind, int length)
+    {
+        var data = WithEqualCrcBytes(Header(role, algorithm, kind), length);
+        var valid = EncodeRaw(data);
+
+        if (kind == "seed")
+        {
+            Assert.True(KeyPair.TryGetSeedInfo(valid.AsSpan(), out var seedRole, out var seedAlgorithm), name);
+            Assert.Equal(role, seedRole);
+            Assert.Equal(algorithm, seedAlgorithm);
+            Assert.False(KeyPair.TryGetKeyInfo(valid.AsSpan(), out _, out _), name);
+        }
+        else
+        {
+            Assert.True(KeyPair.TryGetKeyInfo(valid.AsSpan(), out var gotRole, out var gotAlgorithm), name);
+            Assert.Equal(role, gotRole);
+            Assert.Equal(algorithm, gotAlgorithm);
+            Assert.Equal(kind == "key", KeyPair.TryGetId(valid.AsSpan(), out _));
+            Assert.Equal(kind == "key", KeyPair.IsValidPublicKey(role, valid.AsSpan()));
+            Assert.Equal(kind == "id" || algorithm is NKeysAlgorithm.Ed25519 or NKeysAlgorithm.X25519, KeyPair.IsValidId(role, valid.AsSpan()));
+        }
+
+        // The appended zero bytes leave the CRC16 valid: the strict decoder takes the text and
+        // the checksum over all but its last two bytes is the last two bytes.
+        var shorter = new byte[data.Length - 1];
+        Array.Copy(data, shorter, shorter.Length);
+        var longer = new byte[data.Length + 1];
+        Array.Copy(data, longer, data.Length);
+        longer[data.Length] = 0x55;
+        (string What, string Text)[] wrong =
+        [
+            ("five zero bytes appended", valid + "AAAAAAAA"),
+            ("ten zero bytes appended", valid + "AAAAAAAAAAAAAAAA"),
+            ("one byte short", EncodeRaw(shorter)),
+            ("one byte long", EncodeRaw(longer)),
+        ];
+
+        foreach (var (what, text) in wrong)
+        {
+            var label = $"{name}: {what}";
+            Assert.True(StrictBase32.TryDecode(text.AsSpan(), out var raw), label);
+            Assert.Equal(Crc16.Checksum(raw.AsSpan(0, raw.Length - 2)), (ushort)(raw[raw.Length - 2] | (raw[raw.Length - 1] << 8)));
+
+            Assert.False(KeyPair.TryGetKeyInfo(text.AsSpan(), out var gotRole, out var gotAlgorithm), label);
+            Assert.Equal(default, gotRole);
+            Assert.Equal(NKeysAlgorithm.Unknown, gotAlgorithm);
+            Assert.False(KeyPair.TryGetSeedInfo(text.AsSpan(), out _, out _), label);
+            Assert.False(KeyPair.TryGetId(text.AsSpan(), out _), label);
+            Assert.False(KeyPair.IsValidId(role, text.AsSpan()), label);
+            Assert.False(IsValidPublicKeyOrRefused(role, text), label);
+            Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(text.AsSpan()));
+            Assert.Throws<NKeysException>(() => KeyPair.FromSeed(text.AsSpan()));
+        }
     }
 
     [Fact]
@@ -260,14 +337,81 @@ public class PqStrKeyTest
 
     private static string EncodeClassical(PrefixByte role, byte[] key)
     {
-        var raw = new byte[1 + key.Length + 2];
-        raw[0] = (byte)role;
-        key.CopyTo(raw, 1);
+        var data = new byte[1 + key.Length];
+        data[0] = (byte)role;
+        key.CopyTo(data, 1);
+        return EncodeRaw(data);
+    }
+
+    // Base32 of the bytes followed by their CRC16, with none of the checks an encoder makes.
+    private static string EncodeRaw(byte[] data)
+    {
+        var raw = new byte[data.Length + 2];
+        data.CopyTo(raw, 0);
         var crc = Crc16.Checksum(raw.AsSpan(0, raw.Length - 2));
         raw[raw.Length - 2] = (byte)crc;
         raw[raw.Length - 1] = (byte)(crc >> 8);
         var chars = new char[Base32.GetEncodedLength(raw)];
         return new string(chars, 0, Base32.ToBase32(raw, chars));
+    }
+
+    // The header bytes of a public key, a key ID or a seed, written out here and not taken from the library.
+    private static byte[] Header(PrefixByte role, NKeysAlgorithm algorithm, string kind)
+    {
+        var r = (byte)role;
+        var classical = algorithm is NKeysAlgorithm.Ed25519 or NKeysAlgorithm.X25519;
+        var param = algorithm switch
+        {
+            NKeysAlgorithm.MLDsa44 => 26,
+            NKeysAlgorithm.MLDsa65 => 27,
+            NKeysAlgorithm.MLDsa87 => 29,
+            NKeysAlgorithm.XWingMLDsa44 => 22,
+            _ => 0,
+        };
+
+        if (kind == "seed")
+        {
+            return classical
+                ? [(byte)(0x90 | (r >> 5)), (byte)((r & 0x1F) << 3)]
+                : [(byte)(0x90 | (r >> 5)), (byte)(((r & 0x18) << 3) | 0x1F), (byte)((param >> 1) & 0x0F), (byte)((param & 1) << 7)];
+        }
+
+        return classical
+            ? [r]
+            : [(byte)(r | 0x03), (byte)(0xE0 | (param >> 4)), (byte)(((param & 0x0F) << 4) | (kind == "id" ? 0x08 : 0))];
+    }
+
+    // Header and a payload of the given length whose CRC16 has two equal bytes. The payload is
+    // zero but for a counter at its end, so an X-Wing key has a valid ML-KEM part and an
+    // Ed25519 key is not a small-order point.
+    private static byte[] WithEqualCrcBytes(byte[] header, int length)
+    {
+        var data = new byte[header.Length + length];
+        header.CopyTo(data, 0);
+        data[data.Length - 1] = 0x55;
+        for (var i = 0; i < 1 << 24; i++)
+        {
+            data[data.Length - 4] = (byte)i;
+            data[data.Length - 3] = (byte)(i >> 8);
+            data[data.Length - 2] = (byte)(i >> 16);
+            var crc = Crc16.Checksum(data);
+            if ((byte)crc == (byte)(crc >> 8))
+                return data;
+        }
+
+        throw new InvalidOperationException("No payload with equal CRC16 bytes");
+    }
+
+    private static bool IsValidPublicKeyOrRefused(PrefixByte role, string text)
+    {
+        try
+        {
+            return KeyPair.IsValidPublicKey(role, text.AsSpan());
+        }
+        catch (NKeysException)
+        {
+            return false;
+        }
     }
 
     private static JsonElement Load()

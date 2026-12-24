@@ -22,15 +22,24 @@ internal static class KeyStrings
         [238, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127],
     ];
 
-    /// <summary>Role and algorithm from the header of a public key or ID. The payload length is not checked.</summary>
+    /// <summary>
+    /// Role and algorithm from the header of a public key or ID. The payload must have the length
+    /// of a key or of an ID for that header; the key bytes are not looked at.
+    /// </summary>
     public static bool TryClassify(ReadOnlySpan<char> text, out PrefixByte prefix, out NKeysAlgorithm algorithm)
     {
-        if (PqStrKey.TryClassify(text, out prefix, out algorithm, out _, out _))
+        // A string can carry extra bytes and still pass the CRC16, so the length is checked for
+        // what the header says, as Go nkeys Inspect does.
+        var known = PqStrKey.TryClassify(text, out prefix, out algorithm, out _, out var lengthOk)
+            || TryDecodeClassical(text, out prefix, out algorithm, out lengthOk, out _);
+        if (known && lengthOk)
         {
             return true;
         }
 
-        return TryDecodeClassical(text, out prefix, out algorithm, out _);
+        prefix = default;
+        algorithm = default;
+        return false;
     }
 
     /// <summary>True for an Ed25519 or X25519 public key, or a post-quantum hash ID.</summary>
@@ -41,7 +50,7 @@ internal static class KeyStrings
             return isId && lengthOk && text.Length <= PqStrKey.MaxEncodedIdLength;
         }
 
-        return text.Length <= PqStrKey.MaxEncodedIdLength && TryDecodeClassical(text, out prefix, out _, out var valid) && valid;
+        return text.Length <= PqStrKey.MaxEncodedIdLength && TryDecodeClassical(text, out prefix, out _, out _, out var valid) && valid;
     }
 
     /// <summary>
@@ -70,7 +79,7 @@ internal static class KeyStrings
             }
         }
 
-        if (!TryDecodeClassical(publicKey, out prefix, out _, out var valid) || !valid)
+        if (!TryDecodeClassical(publicKey, out prefix, out _, out _, out var valid) || !valid)
         {
             return false;
         }
@@ -151,11 +160,13 @@ internal static class KeyStrings
     }
 
     // Canonical Base32 and CRC16, a public role, and the classical header (low three bits zero).
-    // validKey is true when the payload is 32 bytes and, for Ed25519, not a small-order point.
-    private static bool TryDecodeClassical(ReadOnlySpan<char> text, out PrefixByte prefix, out NKeysAlgorithm algorithm, out bool validKey)
+    // lengthOk is true when the payload is 32 bytes; validKey when it is also, for Ed25519, not a
+    // small-order point.
+    private static bool TryDecodeClassical(ReadOnlySpan<char> text, out PrefixByte prefix, out NKeysAlgorithm algorithm, out bool lengthOk, out bool validKey)
     {
         prefix = default;
         algorithm = default;
+        lengthOk = false;
         validKey = false;
         if (text.Length == 0 || text.Length > PqStrKey.MaxEncodedKeyLength || !StrictBase32.TryDecode(text, out var raw))
         {
@@ -178,7 +189,8 @@ internal static class KeyStrings
         prefix = (PrefixByte)role;
         algorithm = role == NKeysConstants.PrefixByteCurve ? NKeysAlgorithm.X25519 : NKeysAlgorithm.Ed25519;
         var key = raw.AsSpan(1, n - 3);
-        validKey = key.Length == ClassicalKeyLength && !(algorithm == NKeysAlgorithm.Ed25519 && IsSmallOrder(key));
+        lengthOk = key.Length == ClassicalKeyLength;
+        validKey = lengthOk && !(algorithm == NKeysAlgorithm.Ed25519 && IsSmallOrder(key));
         return true;
     }
 

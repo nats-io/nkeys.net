@@ -271,7 +271,7 @@ public class XWingKeyPairTest
             Assert.True(valid == isValid, $"IsValidPublicKey: {name}");
             Assert.True(valid == KeyPair.TryGetId(key.AsSpan(), out var id), $"TryGetId: {name}");
 
-            // TryGetKeyInfo reads the header only.
+            // TryGetKeyInfo reads the header and the length, not the key bytes.
             Assert.True(KeyPair.TryGetKeyInfo(key.AsSpan(), out _, out var algorithm) && algorithm == NKeysAlgorithm.XWingMLDsa44, $"TryGetKeyInfo: {name}");
 
             if (valid)
