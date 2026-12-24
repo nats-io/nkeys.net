@@ -8,7 +8,7 @@ using Xunit;
 
 namespace NATS.NKeys.Tests;
 
-// Post-quantum key pairs against testvectors/nkeys_pq_vectors.json from Go nkeys v0.5.1,
+// Post-quantum key pairs against testvectors/nkeys_pq_vectors.json from Go nkeys v1.0.0,
 // once per ML-DSA provider: the platform, BouncyCastle and the managed code under Managed/.
 // The platform provider is left out where the platform has no ML-DSA.
 public class PqKeyPairTest
@@ -81,7 +81,7 @@ public class PqKeyPairTest
 
         using var kp = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = provider });
         Assert.Equal(v.GetProperty("prefix_byte").GetInt32(), (int)kp.Prefix);
-        Assert.Equal(GoAlg.FromCode(v.GetProperty("alg_code").GetInt32()), kp.Algorithm);
+        Assert.Equal((NKeysAlgorithm)v.GetProperty("alg_code").GetInt32(), kp.Algorithm);
         Assert.Equal(seed, kp.GetSeed());
         Assert.Equal(publicKey, kp.GetPublicKey());
         Assert.Equal(Str(v, "id"), kp.GetId());
@@ -215,7 +215,7 @@ public class PqKeyPairTest
     {
         var v = Find("vectors", name);
         using var kp = KeyPair.FromSeed(Str(v, "seed").AsSpan());
-        Assert.Equal(GoAlg.FromCode(v.GetProperty("alg_code").GetInt32()), kp.Algorithm);
+        Assert.Equal((NKeysAlgorithm)v.GetProperty("alg_code").GetInt32(), kp.Algorithm);
         Assert.Equal(Str(v, "seed"), kp.GetSeed());
         Assert.Equal(Str(v, "public_key"), kp.GetPublicKey());
         Assert.Equal(Str(v, "id"), kp.GetId());

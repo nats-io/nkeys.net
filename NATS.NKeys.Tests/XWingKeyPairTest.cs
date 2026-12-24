@@ -8,7 +8,7 @@ using Xunit;
 
 namespace NATS.NKeys.Tests;
 
-// X-Wing curve keys and xkv2 messages against testvectors/nkeys_pq_vectors.json from Go nkeys v0.5.1,
+// X-Wing curve keys and xkv2 messages against testvectors/nkeys_pq_vectors.json from Go nkeys v1.0.0,
 // once per pair of ML-DSA and ML-KEM providers. Platform providers are left out where the platform has none.
 public class XWingKeyPairTest
 {

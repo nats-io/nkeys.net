@@ -41,7 +41,7 @@ public class PqGoCompareTest
             var signature = Convert.FromBase64String(data["signature"]!.GetValue<string>());
 
             using var kp = KeyPair.FromSeed(seed.AsSpan(), new NKeysOptions { MLDsaProvider = mldsa });
-            Assert.Equal(GoAlg.FromCode(data["alg"]!.GetValue<int>()), kp.Algorithm);
+            Assert.Equal((NKeysAlgorithm)data["alg"]!.GetValue<int>(), kp.Algorithm);
             Assert.Equal(pk, kp.GetPublicKey());
             Assert.Equal(data["id"]!.GetValue<string>(), kp.GetId());
 

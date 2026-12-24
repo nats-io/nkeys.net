@@ -74,8 +74,7 @@ JsonArray GeneratePqSignTestData()
 
             jsonArray.Add(new JsonObject
             {
-                // Go nkeys v0.5.1 numbers its algorithms from 0; NKeysAlgorithm keeps 0 for Unknown.
-                ["alg"] = (int)algorithm - 1,
+                ["alg"] = (int)algorithm,
                 ["seed"] = kp.GetSeed(),
                 ["pk"] = kp.GetPublicKey(),
                 ["id"] = kp.GetId(),

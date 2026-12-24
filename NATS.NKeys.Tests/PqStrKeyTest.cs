@@ -8,7 +8,7 @@ using Xunit;
 
 namespace NATS.NKeys.Tests;
 
-// Post-quantum key strings against testvectors/nkeys_pq_vectors.json from Go nkeys v0.5.1.
+// Post-quantum key strings against testvectors/nkeys_pq_vectors.json from Go nkeys v1.0.0.
 public class PqStrKeyTest
 {
     private static readonly JsonElement Root = Load();
@@ -24,7 +24,7 @@ public class PqStrKeyTest
     [Fact]
     public void Vector_file_is_the_expected_version()
     {
-        Assert.Equal("0.5.1", Root.GetProperty("version").GetString());
+        Assert.Equal("1.0.0", Root.GetProperty("version").GetString());
     }
 
     [Theory]
@@ -41,7 +41,7 @@ public class PqStrKeyTest
         var decodedSeed = PqStrKey.DecodeSeed(seed.AsSpan(), out var role, out var algorithm);
         Assert.Equal(rawSeed, decodedSeed);
         Assert.Equal(v.GetProperty("prefix_byte").GetInt32(), (int)role);
-        Assert.Equal(GoAlg.FromCode(v.GetProperty("alg_code").GetInt32()), algorithm);
+        Assert.Equal((NKeysAlgorithm)v.GetProperty("alg_code").GetInt32(), algorithm);
         Assert.Equal(seed, PqStrKey.EncodeSeed(role, algorithm, rawSeed));
         Assert.Equal(Str(v, "private_key"), PqStrKey.EncodePrivateKey(algorithm, rawSeed));
         Assert.True(PqStrKey.IsPostQuantum(seed.AsSpan()));
@@ -136,7 +136,7 @@ public class PqStrKeyTest
         var publicKey = Str(v, "public_key");
         var id = Str(v, "id");
         var role = (PrefixByte)v.GetProperty("prefix_byte").GetInt32();
-        var algorithm = GoAlg.FromCode(v.GetProperty("alg_code").GetInt32());
+        var algorithm = (NKeysAlgorithm)v.GetProperty("alg_code").GetInt32();
 
         foreach (var text in new[] { publicKey, id })
         {

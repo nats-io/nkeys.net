@@ -114,7 +114,7 @@ func generatePQSignTestData() []nkTestGen.PQSignTestData {
 }
 
 func generateKeys(prefix nkeys.PrefixByte, alg nkeys.Alg) (nkeys.KeyPair, []byte, string) {
-	kp, err := nkeys.CreatePairWithAlg(prefix, alg)
+	kp, err := nkeys.CreatePair(prefix, alg)
 	if err != nil {
 		log.Fatal("Error generating keys:", err)
 	}
