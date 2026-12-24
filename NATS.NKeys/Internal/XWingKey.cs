@@ -144,7 +144,16 @@ internal sealed class XWingKey : IDisposable
             // The signature covers a secret exported from this HPKE context, then the hash of the plaintext.
             hpke.Export(AuthExportLabel, signed.Slice(0, DigestSize));
             Kdf.Sha256(data, signed.Slice(DigestSize));
-            _mldsa.Sign(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize));
+            try
+            {
+                _mldsa.Sign(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize));
+            }
+            catch (ArgumentException e)
+            {
+                // Reported like the CryptographicException caught below.
+                throw new NKeysException("Encryption failed", e);
+            }
+
             data.CopyTo(inner.AsSpan(MLDsaSignatureSize));
 
             hpke.Seal(output.AsSpan(0, HeaderSize), inner, output.AsSpan(HeaderSize));
@@ -194,7 +203,18 @@ internal sealed class XWingKey : IDisposable
             hpke.Export(AuthExportLabel, signed.Slice(0, DigestSize));
             Kdf.Sha256(plaintext, signed.Slice(DigestSize));
 
-            if (!senderMLDsa.Verify(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize)))
+            bool verified;
+            try
+            {
+                verified = senderMLDsa.Verify(signed, MLDsaContext, inner.AsSpan(0, MLDsaSignatureSize));
+            }
+            catch (ArgumentException e)
+            {
+                // Reported like the CryptographicException caught below.
+                throw new NKeysException("Decryption failed", e);
+            }
+
+            if (!verified)
                 throw new NKeysException("Decryption failed");
 
             return plaintext.ToArray();

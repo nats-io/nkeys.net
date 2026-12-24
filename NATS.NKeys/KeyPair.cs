@@ -500,7 +500,7 @@ public sealed class KeyPair : IDisposable
     /// <c>true</c> if the message is authentic and the signature is valid;
     /// otherwise, <c>false</c>.
     /// </returns>
-    /// <exception cref="NKeysException">Thrown for a curve key.</exception>
+    /// <exception cref="NKeysException">Thrown for a curve key, or if the ML-DSA provider fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature)
     {
@@ -1108,6 +1108,18 @@ public sealed class KeyPair : IDisposable
         }
     }
 
-    private bool VerifyMLDsa(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context) =>
-        signature.Length == PqStrKey.SignatureSize(_algorithm) && _mldsa!.Verify(message, context, signature);
+    private bool VerifyMLDsa(ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> context)
+    {
+        if (signature.Length != PqStrKey.SignatureSize(_algorithm))
+            return false;
+
+        try
+        {
+            return _mldsa!.Verify(message, context, signature);
+        }
+        catch (Exception e) when (IsProviderFailure(e))
+        {
+            throw new NKeysException("Verification failed", e);
+        }
+    }
 }

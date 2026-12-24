@@ -14,6 +14,8 @@ internal sealed class WrappingMLDsa(IMLDsaProvider inner) : IMLDsaProvider
 
     public Exception? SignError { get; set; }
 
+    public Exception? VerifyError { get; set; }
+
     public Exception? DisposeError { get; set; }
 
     // Signatures come out with one bit changed.
@@ -62,6 +64,8 @@ internal sealed class WrappingMLDsa(IMLDsaProvider inner) : IMLDsaProvider
         public bool Verify(ReadOnlySpan<byte> message, ReadOnlySpan<byte> context, ReadOnlySpan<byte> signature)
         {
             owner.VerifyCalls++;
+            if (owner.VerifyError != null)
+                throw owner.VerifyError;
             var valid = key.Verify(message, context, signature);
             if (!valid)
                 owner.VerifyFailures++;
