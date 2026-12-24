@@ -423,6 +423,57 @@ public class PqKeyPairTest
 #pragma warning restore CS0618
     }
 
+    // A provider that cannot use a key or an input says so with CryptographicException or
+    // ArgumentException. The caller gets NKeysException with that exception inside, as for an
+    // X-Wing key. A provider that is not there at all stays PlatformNotSupportedException.
+    [Theory]
+    [InlineData(NKeysAlgorithm.MLDsa44, false)]
+    [InlineData(NKeysAlgorithm.MLDsa87, true)]
+    [InlineData(NKeysAlgorithm.XWingMLDsa44, false)]
+    public void Provider_failures_are_reported_as_NKeysException(NKeysAlgorithm algorithm, bool argument)
+    {
+        Exception error = argument ? new ArgumentException("provider") : new System.Security.Cryptography.CryptographicException("provider");
+        var prefix = algorithm == NKeysAlgorithm.XWingMLDsa44 ? PrefixByte.Curve : PrefixByte.User;
+        var good = new NKeysOptions { MLDsaProvider = BouncyCastleMLDsa.Hedged, MLKemProvider = BouncyCastleMLKem.Instance, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        using var kp = KeyPair.CreatePair(prefix, algorithm, good);
+        var seed = kp.GetSeed();
+        var publicKey = kp.GetPublicKey();
+
+        NKeysOptions Failing(Action<WrappingMLDsa> set)
+        {
+            var provider = new WrappingMLDsa(BouncyCastleMLDsa.Hedged);
+            set(provider);
+            return new NKeysOptions { MLDsaProvider = provider, MLKemProvider = BouncyCastleMLKem.Instance, AesGcmProvider = BouncyCastleAesGcm.Instance };
+        }
+
+        void Wrapped(Action action) => Assert.Same(error, Assert.Throws<NKeysException>(action).InnerException);
+
+        Wrapped(() => KeyPair.FromPublicKey(publicKey.AsSpan(), Failing(p => p.ImportPublicKeyError = error)));
+        Wrapped(() => KeyPair.FromSeed(seed.AsSpan(), Failing(p => p.ImportSeedError = error)));
+        Wrapped(() => KeyPair.FromSeed(seed.AsSpan(), Failing(p => p.ExportError = error)));
+        Wrapped(() => KeyPair.CreatePair(prefix, algorithm, Failing(p => p.ImportSeedError = error)));
+        Wrapped(() => KeyPair.CreatePair(prefix, algorithm, new FixedRng(), Failing(p => p.ImportSeedError = error)));
+
+        var platform = new PlatformNotSupportedException("provider");
+        Assert.Same(platform, Assert.Throws<PlatformNotSupportedException>(() => KeyPair.FromPublicKey(publicKey.AsSpan(), Failing(p => p.ImportPublicKeyError = platform))));
+        Assert.Same(platform, Assert.Throws<PlatformNotSupportedException>(() => KeyPair.FromSeed(seed.AsSpan(), Failing(p => p.ImportSeedError = platform))));
+        Assert.Same(platform, Assert.Throws<PlatformNotSupportedException>(() => KeyPair.CreatePair(prefix, algorithm, Failing(p => p.ImportSeedError = platform))));
+
+        using var signer = KeyPair.FromSeed(seed.AsSpan(), Failing(p => p.SignError = error));
+        if (prefix == PrefixByte.Curve)
+        {
+            // Sealing signs with the ML-DSA part of the key. An ArgumentException there is not
+            // from a key the caller gave, so only the cryptographic failure is wrapped.
+            if (!argument)
+                Wrapped(() => signer.Seal([1, 2, 3], publicKey));
+        }
+        else
+        {
+            Wrapped(() => signer.Sign(new byte[] { 1 }, new byte[signer.SignatureSize]));
+            Wrapped(() => signer.Sign(new byte[] { 1 }, new byte[signer.SignatureSize], "context"));
+        }
+    }
+
     // Go nkeys v1.0.0-0 CreatePairWithRand checks the role and the algorithm before it reads the seed.
     [Theory]
     [InlineData(PrefixByte.Curve, NKeysAlgorithm.Ed25519)]

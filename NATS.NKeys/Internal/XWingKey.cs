@@ -83,6 +83,13 @@ internal sealed class XWingKey : IDisposable
 
             return new XWingKey(options, mlkem, mldsa, x25519Secret, publicKey);
         }
+        catch (Exception e) when (e is CryptographicException or ArgumentException)
+        {
+            mlkem?.Dispose();
+            mldsa?.Dispose();
+            Kdf.Zero(x25519Secret);
+            throw new NKeysException("Could not create the key pair", e);
+        }
         catch
         {
             mlkem?.Dispose();
@@ -145,6 +152,10 @@ internal sealed class XWingKey : IDisposable
 
             hpke.Seal(output.AsSpan(0, HeaderSize), inner, output.AsSpan(HeaderSize));
             return output;
+        }
+        catch (CryptographicException e)
+        {
+            throw new NKeysException("Encryption failed", e);
         }
         finally
         {

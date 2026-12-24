@@ -217,7 +217,10 @@ public sealed class KeyPair : IDisposable
     /// <param name="publicKey">The public key to create the <see cref="KeyPair"/> object from. A post-quantum key ID is refused.</param>
     /// <param name="options">The implementations to use for a post-quantum key.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
-    /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey.</exception>
+    /// <exception cref="ArgumentNullException">Thrown if the options are null.</exception>
+    /// <exception cref="ArgumentException">Thrown if a provider in the options is null.</exception>
+    /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey, or if a provider refuses it.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the provider has no implementation on this platform.</exception>
     public static KeyPair FromPublicKey(ReadOnlySpan<char> publicKey, NKeysOptions options)
     {
         CheckOptions(options);
@@ -229,7 +232,7 @@ public sealed class KeyPair : IDisposable
             if (algorithm == NKeysAlgorithm.XWingMLDsa44)
                 return new KeyPair(Array.Empty<byte>(), XWingKey.FromPublicKey(raw, options));
 
-            return new KeyPair(role, algorithm, Array.Empty<byte>(), raw, options.MLDsaProvider.ImportPublicKey(algorithm, raw));
+            return new KeyPair(role, algorithm, Array.Empty<byte>(), raw, ImportMLDsaPublicKey(options.MLDsaProvider, algorithm, raw));
         }
 
         Span<byte> key = stackalloc byte[ClassicalPublicKeyLength];
@@ -252,7 +255,10 @@ public sealed class KeyPair : IDisposable
     /// <param name="encodedSeed">The seed encoded as a ReadOnlySpan of characters.</param>
     /// <param name="options">The implementations to use for a post-quantum seed.</param>
     /// <returns>A new <see cref="KeyPair"/> object representing the generated key pair.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if the options are null.</exception>
+    /// <exception cref="ArgumentException">Thrown if a provider in the options is null.</exception>
     /// <exception cref="NKeysException">Thrown if the encoded seed is not valid or the key pair cannot be created.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the provider has no implementation on this platform.</exception>
     public static KeyPair FromSeed(ReadOnlySpan<char> encodedSeed, NKeysOptions options)
     {
         CheckOptions(options);
@@ -355,7 +361,10 @@ public sealed class KeyPair : IDisposable
     /// <param name="algorithm">The algorithm: Ed25519 or ML-DSA for signing prefixes, X25519 or X-Wing for <see cref="PrefixByte.Curve"/>.</param>
     /// <param name="options">The implementations to use for a post-quantum algorithm.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
-    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
+    /// <exception cref="ArgumentNullException">Thrown if the options are null.</exception>
+    /// <exception cref="ArgumentException">Thrown if a provider in the options is null.</exception>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm, or if a provider fails to create the key.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the provider has no implementation on this platform.</exception>
     public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm, NKeysOptions options)
     {
         CheckOptions(options);
@@ -386,7 +395,9 @@ public sealed class KeyPair : IDisposable
     /// <param name="options">The implementations to use for a post-quantum algorithm.</param>
     /// <returns>A new <see cref="KeyPair"/> object.</returns>
     /// <exception cref="ArgumentNullException">Thrown if the random number generator or the options are null.</exception>
-    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm.</exception>
+    /// <exception cref="ArgumentException">Thrown if a provider in the options is null.</exception>
+    /// <exception cref="NKeysException">Thrown if the prefix is not valid for the algorithm, or if a provider fails to create the key.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for a post-quantum key where the provider has no implementation on this platform.</exception>
     public static KeyPair CreatePair(PrefixByte prefix, NKeysAlgorithm algorithm, RandomNumberGenerator rng, NKeysOptions options)
     {
         if (rng == null)
@@ -568,6 +579,7 @@ public sealed class KeyPair : IDisposable
     /// <returns>A byte array containing the sealed encrypted message including necessary metadata.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the data or receiver is null.</exception>
     /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, or if the receiver's public key is invalid.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for an X-Wing key where the AES-GCM or SHA-3 provider has no implementation on this platform.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public byte[] Seal(byte[] data, string receiver)
     {
@@ -621,6 +633,7 @@ public sealed class KeyPair : IDisposable
     /// <returns>The decrypted byte array of the original data.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the input or sender is null.</exception>
     /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, if the input data or the sender's public key is invalid, or if decryption fails.</exception>
+    /// <exception cref="PlatformNotSupportedException">Thrown for an X-Wing key where the AES-GCM or SHA-3 provider has no implementation on this platform.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public byte[] Open(byte[] input, string sender)
     {
@@ -795,21 +808,43 @@ public sealed class KeyPair : IDisposable
         if (algorithm == NKeysAlgorithm.XWingMLDsa44)
             return new KeyPair(seed, XWingKey.FromSeed(seed, options));
 
-        var key = options.MLDsaProvider.ImportSeed(algorithm, seed);
+        IMLDsaKey? key = null;
         try
         {
+            key = options.MLDsaProvider.ImportSeed(algorithm, seed);
             var publicKey = key.ExportPublicKey();
             if (publicKey == null || publicKey.Length != PqStrKey.PublicKeySize(algorithm))
                 throw new NKeysException("ML-DSA provider returned a public key of the wrong length");
 
             return new KeyPair(prefix, algorithm, seed, publicKey, key);
         }
+        catch (Exception e) when (IsProviderFailure(e))
+        {
+            key?.Dispose();
+            throw new NKeysException("Could not create the key pair", e);
+        }
         catch
         {
-            key.Dispose();
+            key?.Dispose();
             throw;
         }
     }
+
+    private static IMLDsaKey ImportMLDsaPublicKey(IMLDsaProvider provider, NKeysAlgorithm algorithm, byte[] publicKey)
+    {
+        try
+        {
+            return provider.ImportPublicKey(algorithm, publicKey);
+        }
+        catch (Exception e) when (IsProviderFailure(e))
+        {
+            throw new NKeysException("Not a valid public NKey", e);
+        }
+    }
+
+    // What a provider throws for a key or an input it cannot use. It is reported as NKeysException
+    // with the provider's exception inside. PlatformNotSupportedException is neither and passes through.
+    private static bool IsProviderFailure(Exception e) => e is CryptographicException or ArgumentException;
 
     private static byte[] ContextBytes(string context)
     {
@@ -1029,7 +1064,14 @@ public sealed class KeyPair : IDisposable
         if (signature.Length != PqStrKey.SignatureSize(_algorithm))
             throw new NKeysException("Invalid signature buffer size");
 
-        _mldsa!.Sign(message, context, signature);
+        try
+        {
+            _mldsa!.Sign(message, context, signature);
+        }
+        catch (Exception e) when (IsProviderFailure(e))
+        {
+            throw new NKeysException("Signing failed", e);
+        }
     }
 
     private void ThrowIfDisposed()
