@@ -34,6 +34,7 @@ public sealed class KeyPair : IDisposable
     private readonly NKeysAlgorithm _algorithm;
     private readonly IMLDsaKey? _mldsa;
     private readonly XWingKey? _xwing;
+    private volatile bool _disposed;
 
     private KeyPair(PrefixByte type, byte[] seed, byte[] sk, byte[] pk)
     {
@@ -385,8 +386,12 @@ public sealed class KeyPair : IDisposable
     /// Retrieves the encoded seed used to generate the key pair.
     /// </summary>
     /// <returns>The encoded seed used to generate the key pair.</returns>
+    /// <exception cref="NKeysException">Thrown if the key pair was loaded from a public key and has no seed.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public string GetSeed()
     {
+        ThrowIfDisposed();
+
         if (_seed.Length == 0)
             ThrowNoSeedException();
 
@@ -403,14 +408,26 @@ public sealed class KeyPair : IDisposable
     /// <remarks>
     /// For a post-quantum key this is the full public key, which is several thousand characters long.
     /// </remarks>
-    public string GetPublicKey() => IsPostQuantum ? PqStrKey.EncodePublicKey(_type, _algorithm, _pk) : Encode((byte)_type, false, _pk);
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
+    public string GetPublicKey()
+    {
+        ThrowIfDisposed();
+
+        return IsPostQuantum ? PqStrKey.EncodePublicKey(_type, _algorithm, _pk) : Encode((byte)_type, false, _pk);
+    }
 
     /// <summary>
     /// Returns the short identifier of the key: the public key for Ed25519 and X25519 keys,
     /// and the hash ID of the public key for post-quantum keys.
     /// </summary>
     /// <returns>The encoded identifier.</returns>
-    public string GetId() => IsPostQuantum ? PqStrKey.EncodeId(_type, _algorithm, _pk) : GetPublicKey();
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
+    public string GetId()
+    {
+        ThrowIfDisposed();
+
+        return IsPostQuantum ? PqStrKey.EncodeId(_type, _algorithm, _pk) : GetPublicKey();
+    }
 
     /// <summary>
     /// Signs a message with the private key of the <see cref="KeyPair"/> object.
@@ -418,11 +435,14 @@ public sealed class KeyPair : IDisposable
     /// <param name="message">The message to be signed.</param>
     /// <param name="signature">The memory to store the signature.</param>
     /// <exception cref="NKeysException">Thrown if the private key is not valid or there is an error during the signing process.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     /// <remarks>
     /// The signature memory must be <see cref="SignatureSize"/> bytes. ML-DSA keys sign with an empty context.
     /// </remarks>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature)
     {
+        ThrowIfDisposed();
+
         if (_type == PrefixByte.Curve)
             ThrowInvalidCurveKeyOperationException();
 
@@ -454,8 +474,12 @@ public sealed class KeyPair : IDisposable
     /// <c>true</c> if the message is authentic and the signature is valid;
     /// otherwise, <c>false</c>.
     /// </returns>
+    /// <exception cref="NKeysException">Thrown for a curve key.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature)
     {
+        ThrowIfDisposed();
+
         if (_type == PrefixByte.Curve)
             ThrowInvalidCurveKeyOperationException();
 
@@ -477,9 +501,13 @@ public sealed class KeyPair : IDisposable
     /// <param name="message">The message to be signed.</param>
     /// <param name="signature">The memory to store the signature, <see cref="SignatureSize"/> bytes.</param>
     /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as signing without one.</param>
+    /// <exception cref="ArgumentNullException">Thrown if the context is null.</exception>
     /// <exception cref="NKeysException">Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no contexts.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature, string context)
     {
+        ThrowIfDisposed();
+
         var contextBytes = ContextBytes(context);
         if (contextBytes.Length == 0 || _type == PrefixByte.Curve)
         {
@@ -500,9 +528,13 @@ public sealed class KeyPair : IDisposable
     /// <param name="signature">The signature to use for verification.</param>
     /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as verifying without one.</param>
     /// <returns><c>true</c> if the signature is valid under the context; otherwise, <c>false</c>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if the context is null.</exception>
     /// <exception cref="NKeysException">Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no contexts.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature, string context)
     {
+        ThrowIfDisposed();
+
         var contextBytes = ContextBytes(context);
         if (contextBytes.Length == 0 || _type == PrefixByte.Curve)
             return Verify(message, signature);
@@ -521,8 +553,11 @@ public sealed class KeyPair : IDisposable
     /// <returns>A byte array containing the sealed encrypted message including necessary metadata.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the data or receiver is null.</exception>
     /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, or if the receiver's public key is invalid.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public byte[] Seal(byte[] data, string receiver)
     {
+        ThrowIfDisposed();
+
         if (_type != PrefixByte.Curve)
         {
             throw new NKeysException("Curve key only operation");
@@ -571,8 +606,11 @@ public sealed class KeyPair : IDisposable
     /// <returns>The decrypted byte array of the original data.</returns>
     /// <exception cref="ArgumentNullException">Thrown when either the input or sender is null.</exception>
     /// <exception cref="NKeysException">Thrown if this is not a curve key or has no private key, if the input data or the sender's public key is invalid, or if decryption fails.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the key pair has been disposed.</exception>
     public byte[] Open(byte[] input, string sender)
     {
+        ThrowIfDisposed();
+
         if (_type != PrefixByte.Curve)
         {
             throw new NKeysException("Curve key only operation");
@@ -622,10 +660,14 @@ public sealed class KeyPair : IDisposable
     /// <remarks>
     /// This method should be called when the KeyPair object is no longer
     /// needed to safely wipe the sensitive data, such as the seed,
-    /// secret key, and public key.
+    /// secret key, and public key. Afterwards <see cref="GetSeed"/>, <see cref="GetPublicKey"/>,
+    /// <see cref="GetId"/>, <c>Sign</c>, <c>Verify</c>, <see cref="Seal"/> and <see cref="Open"/> throw
+    /// <see cref="ObjectDisposedException"/>. <see cref="Prefix"/>, <see cref="Algorithm"/> and
+    /// <see cref="SignatureSize"/> hold no key material and still answer.
     /// </remarks>
     public void Dispose()
     {
+        _disposed = true;
         CryptoBytes.Wipe(_seed);
         CryptoBytes.Wipe(_sk);
         CryptoBytes.Wipe(_pk);
@@ -970,6 +1012,12 @@ public sealed class KeyPair : IDisposable
             throw new NKeysException("Invalid signature buffer size");
 
         _mldsa!.Sign(message, context, signature);
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(KeyPair));
     }
 
     // Go nkeys refuses a peer key whose X25519 agreement with this key is all zero, which is what

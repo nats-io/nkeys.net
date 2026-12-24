@@ -356,6 +356,61 @@ public class PqKeyPairTest
         Assert.Throws<NKeysException>(() => KeyPair.CreatePair((PrefixByte)1, NKeysAlgorithm.Ed25519, new FixedRng(), options));
     }
 
+    // Go nkeys v1.0.0-0 answers every one of these with an error after Wipe. Here the arrays are
+    // cleared but keep their length, so without a check a disposed key gives out the strings of an
+    // all-zero key and signs with one.
+    [Theory]
+    [InlineData(PrefixByte.User, NKeysAlgorithm.Ed25519)]
+    [InlineData(PrefixByte.Curve, NKeysAlgorithm.X25519)]
+    [InlineData(PrefixByte.User, NKeysAlgorithm.MLDsa44)]
+    [InlineData(PrefixByte.Account, NKeysAlgorithm.MLDsa65)]
+    [InlineData(PrefixByte.Operator, NKeysAlgorithm.MLDsa87)]
+    [InlineData(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44)]
+    public void Disposed_key_pair_is_refused(PrefixByte prefix, NKeysAlgorithm algorithm)
+    {
+        var options = new NKeysOptions
+        {
+            MLDsaProvider = BouncyCastleMLDsa.Hedged,
+            MLKemProvider = BouncyCastleMLKem.Instance,
+            AesGcmProvider = BouncyCastleAesGcm.Instance,
+        };
+        var kp = KeyPair.CreatePair(prefix, algorithm, options);
+        var publicKey = kp.GetPublicKey();
+        var publicOnly = KeyPair.FromPublicKey(publicKey.AsSpan(), options);
+        var curve = prefix == PrefixByte.Curve;
+        var message = new byte[] { 1, 2, 3 };
+        var signature = new byte[curve ? 64 : kp.SignatureSize];
+        var box = Array.Empty<byte>();
+        if (curve)
+            box = kp.Seal(message, publicKey);
+        else
+            kp.Sign(message, signature);
+
+        foreach (var pair in new[] { kp, publicOnly })
+        {
+            pair.Dispose();
+            pair.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => pair.GetSeed());
+            Assert.Throws<ObjectDisposedException>(() => pair.GetPublicKey());
+            Assert.Throws<ObjectDisposedException>(() => pair.GetId());
+            Assert.Throws<ObjectDisposedException>(() => pair.Sign(message, new byte[signature.Length]));
+            Assert.Throws<ObjectDisposedException>(() => pair.Sign(message, new byte[signature.Length], string.Empty));
+            Assert.Throws<ObjectDisposedException>(() => pair.Sign(message, new byte[signature.Length], "context"));
+            Assert.Throws<ObjectDisposedException>(() => pair.Verify(message, signature));
+            Assert.Throws<ObjectDisposedException>(() => pair.Verify(message, signature, string.Empty));
+            Assert.Throws<ObjectDisposedException>(() => pair.Verify(message, signature, "context"));
+            Assert.Throws<ObjectDisposedException>(() => pair.Seal(message, publicKey));
+            Assert.Throws<ObjectDisposedException>(() => pair.Open(box, publicKey));
+
+            // What the key is stays readable.
+            Assert.Equal(prefix, pair.Prefix);
+            Assert.Equal(algorithm, pair.Algorithm);
+            if (!curve)
+                Assert.Equal(signature.Length, pair.SignatureSize);
+        }
+    }
+
     [Fact]
     public void Create_pair_with_a_generator_checks_its_arguments()
     {
