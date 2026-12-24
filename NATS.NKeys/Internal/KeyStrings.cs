@@ -58,8 +58,16 @@ internal static class KeyStrings
                 return false;
             }
 
-            id = PqStrKey.EncodeId(prefix, algorithm, PqStrKey.DecodePublicKey(publicKey, out _, out _));
-            return true;
+            try
+            {
+                id = PqStrKey.EncodeId(prefix, algorithm, PqStrKey.DecodePublicKey(publicKey, out _, out _));
+                return true;
+            }
+            catch (NKeysException)
+            {
+                // The right length, but not a key: an X-Wing key whose ML-KEM part is not valid.
+                return false;
+            }
         }
 
         if (!TryDecodeClassical(publicKey, out prefix, out _, out var valid) || !valid)

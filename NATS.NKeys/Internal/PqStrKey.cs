@@ -27,6 +27,8 @@ internal static class PqStrKey
     private const byte PqSeedByte1Low = 0x1F;
 
     private const int XWingMLDsa44PublicKeySize = 1216 + 1312;
+    private const int MLKem768EncapsulationKeySize = 1184;
+    private const int MLKemQ = 3329;
 
     /// <summary>True when the string decodes as a post-quantum key, ID, private key or seed.</summary>
     public static bool IsPostQuantum(ReadOnlySpan<char> text)
@@ -168,8 +170,41 @@ internal static class PqStrKey
             throw new NKeysException("Invalid public key length.");
         }
 
+        // An X-Wing key starts with the ML-KEM-768 encapsulation key. Go nkeys refuses one that
+        // fails the FIPS 203 check, and so does every provider when the key is loaded; checking
+        // here makes the helpers that only read the string agree with them.
+        if (algorithm == NKeysAlgorithm.XWingMLDsa44 && !IsValidMLKem768EncapsulationKey(raw.AsSpan(offset, MLKem768EncapsulationKeySize)))
+        {
+            throw new NKeysException("Invalid public key.");
+        }
+
         role = (PrefixByte)prefix;
         return raw.AsSpan(offset).ToArray();
+    }
+
+    /// <summary>
+    /// The FIPS 203 modulus check on an ML-KEM-768 encapsulation key (section 7.2): the first
+    /// 1152 bytes hold 768 coefficients of 12 bits, each of which must be below q = 3329. The
+    /// 32 bytes after them are a seed and take any value.
+    /// </summary>
+    public static bool IsValidMLKem768EncapsulationKey(ReadOnlySpan<byte> key)
+    {
+        if (key.Length != MLKem768EncapsulationKeySize)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < MLKem768EncapsulationKeySize - 32; i += 3)
+        {
+            var even = key[i] | ((key[i + 1] & 0x0F) << 8);
+            var odd = (key[i + 1] >> 4) | (key[i + 2] << 4);
+            if (even >= MLKemQ || odd >= MLKemQ)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The hash ID of a raw public key: header with isID set, then H(public-key header || key).</summary>

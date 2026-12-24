@@ -195,6 +195,83 @@ public class XWingKeyPairTest
         Assert.Throws<ObjectDisposedException>(() => disposed.Open(message, publicKey));
     }
 
+    // The string helpers, FromPublicKey and Seal give the same answer for an X-Wing public key,
+    // and it is the answer of Go nkeys v1.0.0-0: only the ML-KEM coefficients are checked
+    // (each below 3329). The seed after them, the X25519 key and the ML-DSA key take any value,
+    // except that Seal refuses an X25519 key that gives an all-zero shared secret.
+    [Theory]
+    [MemberData(nameof(Providers))]
+    public void XWing_public_key_checks_agree(string providerName)
+    {
+        var (mldsa, mlkem, aes) = Provider(providerName);
+        var options = new NKeysOptions { MLDsaProvider = mldsa, MLKemProvider = mlkem, AesGcmProvider = aes };
+        using var sender = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        using var other = KeyPair.CreatePair(PrefixByte.Curve, NKeysAlgorithm.XWingMLDsa44, options);
+        var original = Internal.PqStrKey.DecodePublicKey(other.GetPublicKey().AsSpan(), out _, out _);
+
+        (string Name, Action<byte[]> Change, bool Valid, bool Seals)[] cases =
+        [
+            ("valid", _ => { }, true, true),
+            ("first coefficient 3328", k => SetCoefficient(k, 0, 3328), true, true),
+            ("first coefficient 3329", k => SetCoefficient(k, 0, 3329), false, false),
+            ("middle coefficient 3328", k => SetCoefficient(k, 383, 3328), true, true),
+            ("middle coefficient 3329", k => SetCoefficient(k, 383, 3329), false, false),
+            ("last coefficient 3328", k => SetCoefficient(k, 767, 3328), true, true),
+            ("last coefficient 3329", k => SetCoefficient(k, 767, 3329), false, false),
+            ("last coefficient 4095", k => SetCoefficient(k, 767, 4095), false, false),
+            ("ML-KEM part all 0xFF", k => Fill(k, 0, 1184, 0xFF), false, false),
+            ("ML-KEM seed all 0xFF", k => Fill(k, 1152, 32, 0xFF), true, true),
+            ("X25519 part all zero", k => Fill(k, 1184, 32, 0), true, false),
+            ("X25519 part all 0xFF", k => Fill(k, 1184, 32, 0xFF), true, true),
+            ("ML-DSA part all 0xFF", k => Fill(k, 1216, 1312, 0xFF), true, true),
+            ("ML-DSA part all zero", k => Fill(k, 1216, 1312, 0), true, true),
+        ];
+
+        foreach (var (name, change, valid, seals) in cases)
+        {
+            var raw = (byte[])original.Clone();
+            change(raw);
+            var key = EncodeXWingPublicKey(raw);
+
+            bool isValid;
+            try
+            {
+                isValid = KeyPair.IsValidPublicKey(PrefixByte.Curve, key.AsSpan());
+            }
+            catch (NKeysException)
+            {
+                isValid = false;
+            }
+
+            Assert.True(valid == isValid, $"IsValidPublicKey: {name}");
+            Assert.True(valid == KeyPair.TryGetId(key.AsSpan(), out var id), $"TryGetId: {name}");
+
+            // TryGetKeyInfo reads the header only.
+            Assert.True(KeyPair.TryGetKeyInfo(key.AsSpan(), out _, out var algorithm) && algorithm == NKeysAlgorithm.XWingMLDsa44, $"TryGetKeyInfo: {name}");
+
+            if (valid)
+            {
+                using var loaded = KeyPair.FromPublicKey(key.AsSpan(), options);
+                Assert.Equal(key, loaded.GetPublicKey());
+                Assert.Equal(id, loaded.GetId());
+                Assert.True(KeyPair.IsValidId(PrefixByte.Curve, id.AsSpan()), $"IsValidId: {name}");
+            }
+            else
+            {
+                Assert.Throws<NKeysException>(() => KeyPair.FromPublicKey(key.AsSpan(), options));
+            }
+
+            if (seals)
+            {
+                Assert.NotEmpty(sender.Seal([1], key));
+            }
+            else
+            {
+                Assert.Throws<NKeysException>(() => sender.Seal([1], key));
+            }
+        }
+    }
+
     [Fact]
     public void Managed_keccak_matches_known_answers()
     {
@@ -348,6 +425,45 @@ public class XWingKeyPairTest
         "managed-mldsa" => (ManagedMLDsa.Hedged, BouncyCastleMLKem.Instance, BouncyCastleAesGcm.Instance),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
+
+    // Coefficient k of an ML-KEM encapsulation key: 12 bits, two coefficients in three bytes.
+    private static void SetCoefficient(byte[] key, int k, int value)
+    {
+        var i = 3 * (k / 2);
+        if (k % 2 == 0)
+        {
+            key[i] = (byte)value;
+            key[i + 1] = (byte)((key[i + 1] & 0xF0) | (value >> 8));
+        }
+        else
+        {
+            key[i + 1] = (byte)((key[i + 1] & 0x0F) | ((value & 0x0F) << 4));
+            key[i + 2] = (byte)(value >> 4);
+        }
+    }
+
+    private static void Fill(byte[] key, int from, int count, byte value)
+    {
+        for (var i = 0; i < count; i++)
+            key[from + i] = value;
+    }
+
+    // An X-Wing public key string built here, so that a key the library would not encode can be tested:
+    // the header X, P, Q, W in 5-bit symbols with a zero ID bit, the key and the CRC16.
+    private static string EncodeXWingPublicKey(byte[] key)
+    {
+        var raw = new byte[3 + key.Length + 2];
+        raw[0] = 0xBB;
+        raw[1] = 0xE1;
+        raw[2] = 0x60;
+        key.CopyTo(raw, 3);
+        var crc = Internal.Crc16.Checksum(raw.AsSpan(0, raw.Length - 2));
+        raw[raw.Length - 2] = (byte)crc;
+        raw[raw.Length - 1] = (byte)(crc >> 8);
+        var chars = new char[Base32.GetEncodedLength(raw)];
+        Base32.ToBase32(raw, chars);
+        return new string(chars);
+    }
 
     // "SX" seed: two prefix bytes, the 32-byte seed, CRC16.
     private static string ClassicalCurveSeed(string hex)

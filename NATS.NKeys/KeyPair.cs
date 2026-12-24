@@ -103,8 +103,8 @@ public sealed class KeyPair : IDisposable
     /// <returns><c>true</c> if the public key matches the specified prefix; otherwise, <c>false</c>.</returns>
     /// <exception cref="NKeysException">Thrown if the public key is not a valid NKey or cannot be decoded.</exception>
     /// <remarks>
-    /// The key bytes of a post-quantum key are not checked beyond their length. For an X-Wing key this
-    /// means the ML-KEM part is not validated here; <see cref="FromPublicKey(ReadOnlySpan{char})"/> and <see cref="Seal"/> do validate it.
+    /// The bytes of an ML-DSA key are not checked beyond their length. The ML-KEM part of an X-Wing key
+    /// must pass the FIPS 203 encapsulation key check, as it must for <see cref="FromPublicKey(ReadOnlySpan{char})"/>.
     /// </remarks>
     public static bool IsValidPublicKey(PrefixByte prefix, ReadOnlySpan<char> publicKey)
     {
@@ -150,7 +150,10 @@ public sealed class KeyPair : IDisposable
     /// <param name="publicKey">The full encoded public key.</param>
     /// <param name="id">The ID of the key.</param>
     /// <returns><c>true</c> if the text is a full public key; <c>false</c> for a post-quantum hash ID or any other text.</returns>
-    /// <remarks>The key bytes of a post-quantum key are not checked beyond their length.</remarks>
+    /// <remarks>
+    /// The bytes of an ML-DSA key are not checked beyond their length. An X-Wing key whose ML-KEM part
+    /// fails the FIPS 203 encapsulation key check is not a public key and has no ID.
+    /// </remarks>
     public static bool TryGetId(ReadOnlySpan<char> publicKey, out string id) =>
         KeyStrings.TryGetId(publicKey, out _, out id);
 
