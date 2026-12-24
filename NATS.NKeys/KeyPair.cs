@@ -845,13 +845,26 @@ public sealed class KeyPair : IDisposable
         }
         catch (Exception e) when (IsProviderFailure(e))
         {
-            key?.Dispose();
+            DisposeAfterFailure(key);
             throw new NKeysException("Could not create the key pair", e);
         }
         catch
         {
-            key?.Dispose();
+            DisposeAfterFailure(key);
             throw;
+        }
+    }
+
+    // For a key that failed while it was being made. The caller reports that failure, so one from
+    // the provider key's Dispose is dropped and does not take its place.
+    private static void DisposeAfterFailure(IMLDsaKey? key)
+    {
+        try
+        {
+            key?.Dispose();
+        }
+        catch (Exception)
+        {
         }
     }
 

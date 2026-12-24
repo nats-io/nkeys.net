@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -85,12 +86,12 @@ internal sealed class XWingKey : IDisposable
         }
         catch (Exception e) when (e is CryptographicException or ArgumentException)
         {
-            Release(x25519Secret, mlkem, mldsa);
+            ReleaseAfterFailure(x25519Secret, mlkem, mldsa);
             throw new NKeysException("Could not create the key pair", e);
         }
         catch
         {
-            Release(x25519Secret, mlkem, mldsa);
+            ReleaseAfterFailure(x25519Secret, mlkem, mldsa);
             throw;
         }
         finally
@@ -113,7 +114,7 @@ internal sealed class XWingKey : IDisposable
         }
         catch
         {
-            Release(null, mlkem, mldsa);
+            ReleaseAfterFailure(null, mlkem, mldsa);
             throw;
         }
     }
@@ -278,20 +279,40 @@ internal sealed class XWingKey : IDisposable
     // provider key throws from Dispose; the first such exception is thrown after the last step.
     private static void Release(byte[]? x25519Secret, IMLKemKey? mlkem, IMLDsaKey? mldsa)
     {
+        Kdf.Zero(x25519Secret);
+
+        ExceptionDispatchInfo? first = null;
         try
         {
-            Kdf.Zero(x25519Secret);
+            mlkem?.Dispose();
         }
-        finally
+        catch (Exception e)
         {
-            try
-            {
-                mlkem?.Dispose();
-            }
-            finally
-            {
-                mldsa?.Dispose();
-            }
+            first = ExceptionDispatchInfo.Capture(e);
+        }
+
+        try
+        {
+            mldsa?.Dispose();
+        }
+        catch (Exception e)
+        {
+            first ??= ExceptionDispatchInfo.Capture(e);
+        }
+
+        first?.Throw();
+    }
+
+    // For a key that failed while it was being made. The caller reports that failure, so one from
+    // a provider key's Dispose here is dropped and does not take its place.
+    private static void ReleaseAfterFailure(byte[]? x25519Secret, IMLKemKey? mlkem, IMLDsaKey? mldsa)
+    {
+        try
+        {
+            Release(x25519Secret, mlkem, mldsa);
+        }
+        catch (Exception)
+        {
         }
     }
 
