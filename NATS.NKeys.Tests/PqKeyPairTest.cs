@@ -194,6 +194,29 @@ public class PqKeyPairTest
     }
 
     [Fact]
+    public void Context_that_is_not_valid_utf16_is_refused()
+    {
+        var options = new NKeysOptions { MLDsaProvider = Provider("bouncycastle") };
+        using var kp = KeyPair.CreatePair(PrefixByte.User, NKeysAlgorithm.MLDsa44, options);
+        var nonce = Encoding.ASCII.GetBytes("nonce");
+        var signature = new byte[kp.SignatureSize];
+
+        // An unpaired high surrogate, an unpaired low surrogate, and one inside other text.
+        foreach (var context in new[] { "\uD800", "\uDC00", "client\uD800auth" })
+        {
+            var ex = Assert.Throws<NKeysException>(() => kp.Sign(nonce, signature, context));
+            Assert.Equal("Invalid context", ex.Message);
+            ex = Assert.Throws<NKeysException>(() => kp.Verify(nonce, signature, context));
+            Assert.Equal("Invalid context", ex.Message);
+        }
+
+        // A surrogate pair is valid and is a context like any other.
+        kp.Sign(nonce, signature, "\uD83D\uDD11");
+        Assert.True(kp.Verify(nonce, signature, "\uD83D\uDD11"));
+        Assert.False(kp.Verify(nonce, signature, "\uFFFD"));
+    }
+
+    [Fact]
     public void Platform_without_ml_dsa_says_so()
     {
         var seed = Str(Find("vectors", "ml-dsa-44-user"), "seed");

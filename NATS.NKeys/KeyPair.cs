@@ -25,6 +25,7 @@ public sealed class KeyPair : IDisposable
     private static readonly byte[] XKeyVersionV1Bytes = Encoding.ASCII.GetBytes(XKeyVersionV1);
     private static readonly int Vlen = XKeyVersionV1.Length;
     private static readonly char[] LineBreaks = ['\r', '\n'];
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly PrefixByte _type;
     private readonly byte[] _seed;
@@ -439,7 +440,7 @@ public sealed class KeyPair : IDisposable
     /// <param name="message">The message to be signed.</param>
     /// <param name="signature">The memory to store the signature, <see cref="SignatureSize"/> bytes.</param>
     /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as signing without one.</param>
-    /// <exception cref="NKeysException">Thrown if the context is too long, or not empty for an Ed25519 key, which has no contexts.</exception>
+    /// <exception cref="NKeysException">Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no contexts.</exception>
     public void Sign(ReadOnlyMemory<byte> message, Memory<byte> signature, string context)
     {
         var contextBytes = ContextBytes(context);
@@ -462,7 +463,7 @@ public sealed class KeyPair : IDisposable
     /// <param name="signature">The signature to use for verification.</param>
     /// <param name="context">The context, at most 255 bytes of UTF-8. An empty context is the same as verifying without one.</param>
     /// <returns><c>true</c> if the signature is valid under the context; otherwise, <c>false</c>.</returns>
-    /// <exception cref="NKeysException">Thrown if the context is too long, or not empty for an Ed25519 key, which has no contexts.</exception>
+    /// <exception cref="NKeysException">Thrown if the context is too long or is not valid UTF-16, or is not empty for an Ed25519 key, which has no contexts.</exception>
     public bool Verify(ReadOnlyMemory<byte> message, ReadOnlyMemory<byte> signature, string context)
     {
         var contextBytes = ContextBytes(context);
@@ -665,7 +666,18 @@ public sealed class KeyPair : IDisposable
         if (context == null)
             throw new ArgumentNullException(nameof(context));
 
-        var bytes = Encoding.UTF8.GetBytes(context);
+        // A string that is not valid UTF-16 has no UTF-8 form. Encoding.UTF8 would replace the bad
+        // part with U+FFFD and give two different strings the same context.
+        byte[] bytes;
+        try
+        {
+            bytes = StrictUtf8.GetBytes(context);
+        }
+        catch (EncoderFallbackException)
+        {
+            throw new NKeysException("Invalid context");
+        }
+
         if (bytes.Length > NKeysContexts.MaxLength)
             throw new NKeysException("Invalid context");
 
